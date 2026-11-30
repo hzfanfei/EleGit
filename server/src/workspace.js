@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { envWithToolchainOnPath, resolveGitExecutable } from "./which.js";
 import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
@@ -102,6 +102,46 @@ export function safeSegment(name, label) {
   return text;
 }
 
+const LOCAL_PROJECT_OWNER = "_local";
+const LOCAL_REPO_SKIP = new Set(["books", ".book-cache", "static"]);
+
+export function localProjectsRoot() {
+  return String(process.env.WENXIANG_LOCAL_PROJECTS_DIR || "").trim();
+}
+
+function projectExclusions() {
+  return new Set(String(process.env.WENXIANG_LOCAL_PROJECTS_EXCLUDE || "")
+    .split(",").map((name) => name.trim()).filter(Boolean));
+}
+
+function canListProject(name, excluded) {
+  return name.length > 0 && name.trim() === name && !name.startsWith(".") &&
+    !/[\/\\?#%:\x00-\x1f\x7f]/.test(name) &&
+    !SKIP_DIR.has(name) && !LOCAL_REPO_SKIP.has(name) && !excluded.has(name);
+}
+
+function localProjectPath(owner, repo) {
+  const root = localProjectsRoot();
+  if (!root || owner !== LOCAL_PROJECT_OWNER) return null;
+  const name = String(repo || "");
+  if (!canListProject(name, projectExclusions())) throw missingLocalProject();
+  return path.resolve(root, name);
+}
+
+function missingLocalProject() {
+  return zhGitError("找不到这个本机项目。", "", { status: 404, code: "repo_not_found" });
+}
+
+function localProjectExists(dest) {
+  return canListProject(path.basename(dest), projectExclusions()) &&
+    lstatSync(dest, { throwIfNoEntry: false })?.isDirectory() === true;
+}
+
+function isLocalProjectLocation(dest) {
+  const root = localProjectsRoot();
+  return Boolean(root) && path.dirname(dest) === path.resolve(root);
+}
+
 function isGithubRemote(url) {
   return /github\.com[:/]/i.test(String(url || ""));
 }
@@ -138,7 +178,7 @@ async function readOriginUrl(dest, signal) {
 }
 
 export function checkoutPath(workspaceRoot, owner, repo) {
-  return path.join(
+  return localProjectPath(owner, repo) ?? path.join(
     workspaceRoot,
     safeSegment(owner, "owner"),
     safeSegment(repo, "repo"),
@@ -146,16 +186,39 @@ export function checkoutPath(workspaceRoot, owner, repo) {
 }
 
 export function isCheckoutPresent(workspaceRoot, owner, repo) {
+  const project = localProjectPath(owner, repo);
+  if (project) return localProjectExists(project);
   const dest = checkoutPath(workspaceRoot, owner, repo);
   return existsSync(path.join(dest, ".git"));
 }
-
-const LOCAL_REPO_SKIP = new Set(["books", ".book-cache", "static"]);
 
 export async function listLocalRepos(workspaceRoot, q = "") {
   const needle = String(q || "")
     .trim()
     .toLowerCase();
+  const projectsRoot = localProjectsRoot();
+  if (projectsRoot) {
+    const excluded = projectExclusions();
+    const entries = await readdir(projectsRoot, { withFileTypes: true });
+    const projects = await Promise.all(entries
+      .filter((entry) => entry.isDirectory() && canListProject(entry.name, excluded))
+      .filter((entry) => `${LOCAL_PROJECT_OWNER}/${entry.name}`.toLowerCase().includes(needle))
+      .map(async ({ name }) => {
+        const stats = await stat(path.join(projectsRoot, name)).catch(() => null);
+        return {
+          owner: LOCAL_PROJECT_OWNER,
+          name,
+          fullName: `${LOCAL_PROJECT_OWNER}/${name}`,
+          description: "本机项目",
+          private: false,
+          language: "",
+          pushedAt: stats?.mtime.toISOString() || "",
+          local: true,
+        };
+      }));
+    return projects.sort((a, b) => b.pushedAt.localeCompare(a.pushedAt) ||
+      a.name.localeCompare(b.name));
+  }
   const out = [];
   let owners;
   try {
@@ -247,6 +310,18 @@ export async function getCheckoutSyncStatus({
   fetchRemote = true,
   signal,
 } = {}) {
+  const project = localProjectPath(owner, repo);
+  if (project) {
+    const local = await snapshotCheckoutLite(project);
+    return {
+      ...local,
+      syncState: local.present ? "local" : "missing",
+      upToDate: local.present,
+      behind: 0,
+      ahead: 0,
+      defaultBranch,
+    };
+  }
   const dest = checkoutPath(workspaceRoot, owner, repo);
   const present = existsSync(path.join(dest, ".git"));
   if (!present) {
@@ -424,6 +499,12 @@ export async function ensureCheckout({
   fetchRemote = true,
   signal,
 }) {
+  const project = localProjectPath(owner, repo);
+  if (project) {
+    const local = await snapshotCheckout(project);
+    if (!local.present) throw missingLocalProject();
+    return { dest: project, existed: true, local };
+  }
   const dest = checkoutPath(workspaceRoot, owner, repo);
   await mkdir(path.dirname(dest), { recursive: true });
   let existed = existsSync(path.join(dest, ".git"));
@@ -508,8 +589,10 @@ async function listTree(root, { maxEntries = 80 } = {}) {
 }
 
 export async function snapshotCheckoutLite(dest) {
+  const localProject = isLocalProjectLocation(dest);
+  if (localProject && !localProjectExists(dest)) return { path: dest, present: false };
   if (!existsSync(path.join(dest, ".git"))) {
-    return { path: dest, present: false };
+    return { path: dest, present: localProject };
   }
   const [branch, head] = await Promise.all([
     runGit(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: dest }).catch(() => ""),
@@ -519,17 +602,21 @@ export async function snapshotCheckoutLite(dest) {
 }
 
 export async function snapshotCheckout(dest) {
-  if (!existsSync(path.join(dest, ".git"))) {
+  const localProject = isLocalProjectLocation(dest);
+  if (localProject && !localProjectExists(dest)) return { path: dest, present: false };
+  const git = existsSync(path.join(dest, ".git"));
+  if (!git && !localProject) {
     return { path: dest, present: false };
   }
-  const [branch, head, log, status] = await Promise.all([
+  const [branch, head, log, status] = git ? await Promise.all([
     runGit(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: dest }).catch(() => ""),
     runGit(["rev-parse", "--short", "HEAD"], { cwd: dest }).catch(() => ""),
     runGit(["log", "-15", "--format=%h %ad %an %s", "--date=short"], { cwd: dest }).catch(
       () => "",
     ),
-    runGit(["status", "--short"], { cwd: dest }).catch(() => ""),
-  ]);
+    runGit(localProject ? ["--no-optional-locks", "status", "--short"] : ["status", "--short"],
+      { cwd: dest }).catch(() => ""),
+  ]) : ["", "", "", ""];
   let readme = "";
   for (const name of ["README.md", "README.MD", "readme.md", "README"]) {
     try {

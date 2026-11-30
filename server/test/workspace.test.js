@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -144,6 +144,50 @@ describe("listLocalRepos", () => {
     assert.equal(list.length, 1);
     assert.equal(list[0].fullName, "acme/widget");
     assert.equal(list[0].local, true);
+  });
+
+  it("opens direct Git and plain projects without syncing or following links", async (t) => {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "wenxiang-projects-"));
+    t.after(() => rm(workspace, { recursive: true, force: true }));
+    const projects = path.join(workspace, "work");
+    const gitProject = path.join(projects, "widget");
+    const plainProject = path.join(projects, "项目演示");
+    const excluded = path.join(projects, "sdk");
+    for (const directory of [gitProject, plainProject, excluded, path.join(projects, "node_modules")]) {
+      await mkdir(directory, { recursive: true });
+    }
+    await symlink(gitProject, path.join(projects, "linked"), "dir");
+    git(["init", "-b", "main"], gitProject);
+    const origin = "https://github.com/acme/widget.git";
+    git(["remote", "add", "origin", origin], gitProject);
+    await writeFile(path.join(plainProject, "README.md"), "# 演示\n");
+
+    const previousRoot = process.env.WENXIANG_LOCAL_PROJECTS_DIR;
+    const previousExclusions = process.env.WENXIANG_LOCAL_PROJECTS_EXCLUDE;
+    process.env.WENXIANG_LOCAL_PROJECTS_DIR = projects;
+    process.env.WENXIANG_LOCAL_PROJECTS_EXCLUDE = "sdk";
+    t.after(() => {
+      if (previousRoot === undefined) delete process.env.WENXIANG_LOCAL_PROJECTS_DIR;
+      else process.env.WENXIANG_LOCAL_PROJECTS_DIR = previousRoot;
+      if (previousExclusions === undefined) delete process.env.WENXIANG_LOCAL_PROJECTS_EXCLUDE;
+      else process.env.WENXIANG_LOCAL_PROJECTS_EXCLUDE = previousExclusions;
+    });
+
+    const listed = await listLocalRepos(workspace);
+    assert.deepEqual(new Set(listed.map((repo) => repo.name)), new Set(["widget", "项目演示"]));
+    const [selected] = await listLocalRepos(workspace, "演示");
+    assert.equal(selected.name, "项目演示");
+    const opts = { workspaceRoot: workspace, owner: selected.owner };
+    assert.equal(checkoutPath(workspace, selected.owner, selected.name), plainProject);
+    const status = await getCheckoutSyncStatus({ ...opts, repo: selected.name });
+    assert.equal(status.syncState, "local");
+    assert.equal(status.upToDate, true);
+    const opened = await ensureCheckout({ ...opts, repo: selected.name });
+    assert.equal(opened.local.readme, "# 演示\n");
+    await ensureCheckout({ ...opts, repo: "widget" });
+    assert.equal(await runGit(["remote", "get-url", "origin"], { cwd: gitProject }), origin);
+    await assert.rejects(() => ensureCheckout({ ...opts, repo: "linked" }), { status: 404 });
+    await assert.rejects(() => ensureCheckout({ ...opts, repo: "../widget" }), { status: 404 });
   });
 });
 

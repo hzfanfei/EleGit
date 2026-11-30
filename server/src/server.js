@@ -88,6 +88,7 @@ import {
   getCheckoutSyncStatus,
   isCheckoutPresent,
   listLocalRepos,
+  localProjectsRoot,
   snapshotCheckoutLite,
 } from "./workspace.js";
 import {
@@ -398,7 +399,7 @@ app.get("/v1/status", (_req, res) => {
       deviceFlowReady: Boolean(store.config.githubClientId),
     },
     workspace: {
-      root: store.config.workspaceRoot,
+      root: localProjectsRoot() || store.config.workspaceRoot,
       booksDir: booksDir(store.config.workspaceRoot),
       staticDir: staticDir(store.config.workspaceRoot),
     },
@@ -532,7 +533,7 @@ app.delete("/v1/github/session", async (_req, res) => {
   res.json({ connected: false });
 });
 
-app.get("/v1/repos/local", async (req, res) => {
+async function sendLocalRepos(req, res) {
   try {
     const q = String(req.query.q || "");
     const repos = await listLocalRepos(store.config.workspaceRoot, q);
@@ -540,9 +541,14 @@ app.get("/v1/repos/local", async (req, res) => {
   } catch (err) {
     sendError(res, err);
   }
-});
+}
 
-app.get("/v1/repos", requireGithub, async (req, res) => {
+app.get("/v1/repos/local", sendLocalRepos);
+
+app.get("/v1/repos", (req, res, next) => {
+  if (localProjectsRoot()) return sendLocalRepos(req, res);
+  return requireGithub(req, res, next);
+}, async (req, res) => {
   try {
     const repos = await listRepos(githubToken(), String(req.query.q || ""));
     res.json({ repos, source: "github" });
