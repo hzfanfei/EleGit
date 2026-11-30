@@ -62,6 +62,7 @@ function main() {
   for (const key of [
     "WENXIANG_PUBLIC_URL", "WENXIANG_API_KEY",
     "WENXIANG_SECONDARY_PUBLIC_URL", "WENXIANG_SECONDARY_API_KEY",
+    "WENXIANG_APP_LABEL", "WENXIANG_BACKUP",
   ]) {
     const value = envValue(key);
     if (value) defines[key] = value;
