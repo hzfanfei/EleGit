@@ -98,7 +98,8 @@ class SyncService : Service() {
                     val item = items.optJSONObject(i) ?: continue
                     if (item.optBoolean("read")) continue
                     if (item.optBoolean("partial")) continue
-                    showInbox(item)
+                    if (root != baseUrl.trimEnd('/') || key != apiKey) break
+                    showInbox(item, root, key)
                 }
             } catch (_: Exception) {
             } finally {
@@ -107,7 +108,7 @@ class SyncService : Service() {
         }.start()
     }
 
-    private fun showInbox(item: JSONObject) {
+    private fun showInbox(item: JSONObject, root: String, apiKey: String) {
         val id = item.optString("id")
         val turnId = item.optString("turnId").trim()
         val title = item.optString("title").ifBlank { "问象" }
@@ -115,7 +116,7 @@ class SyncService : Service() {
         if (text.isBlank()) return
         val key = if (turnId.isNotEmpty()) turnId else id
         if (!claimAlert(key)) {
-            if (id.isNotBlank()) markInboxRead(id)
+            if (id.isNotBlank()) markInboxRead(id, root, apiKey)
             return
         }
         val manager = getSystemService(NotificationManager::class.java)
@@ -138,14 +139,11 @@ class SyncService : Service() {
             .setVisibility(Notification.VISIBILITY_PUBLIC)
         manager.notify(noteId(key), builder.build())
         if (id.isNotBlank()) {
-            markInboxRead(id)
+            markInboxRead(id, root, apiKey)
         }
     }
 
-    private fun markInboxRead(id: String) {
-        val root = baseUrl.trimEnd('/')
-        val key = apiKey
-        if (root.isEmpty() || key.isEmpty()) return
+    private fun markInboxRead(id: String, root: String, key: String) {
         val enc = URLEncoder.encode(id, Charsets.UTF_8.name())
         http(root, key, "POST", "/v1/inbox/$enc/read", null)
     }

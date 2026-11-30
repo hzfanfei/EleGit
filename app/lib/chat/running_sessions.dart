@@ -416,7 +416,9 @@ class SessionExecution {
             if (row['partial'] != true && answer.isNotEmpty) {
               if (pool.api.ephemeral) {
                 await NotificationCenter.instance.notifyTemporaryFinish(sessionId);
-              } else { await NotificationCenter.instance.notifyPolledFinish(row); }
+              } else {
+                await NotificationCenter.instance.notifyPolledFinish(row, pool.api);
+              }
               return true;
             }
           }

@@ -112,20 +112,21 @@ Future<bool> backfillChatFromNotice({
   String repo = '',
   String bookId = '',
   String turnId = '',
+  AppMemory? memory,
 }) async {
   final completion = parseTaskCompletion(answer);
   final id = sessionId.trim();
   if ((completion.text.isEmpty && !completion.completed) || id.isEmpty) return false;
-  final prefs = await SharedPreferences.getInstance();
+  final store = memory ?? AppMemory(await SharedPreferences.getInstance());
   final wrote = bookId.trim().isNotEmpty
-      ? await _backfillBook(prefs, bookId.trim(), id, question.trim(), answer, turnId.trim())
-      : await _backfillRepo(prefs, owner.trim(), repo.trim(), id, question.trim(), answer, turnId.trim());
+      ? await _backfillBook(store, bookId.trim(), id, question.trim(), answer, turnId.trim())
+      : await _backfillRepo(store, owner.trim(), repo.trim(), id, question.trim(), answer, turnId.trim());
   if (wrote) chatBackfillTick.value = chatBackfillTick.value + 1;
   return wrote;
 }
 
 Future<bool> _backfillRepo(
-  SharedPreferences prefs,
+  AppMemory memory,
   String owner,
   String repo,
   String sessionId,
@@ -133,16 +134,9 @@ Future<bool> _backfillRepo(
   String answer,
   String turnId,
 ) async {
-  final memory = AppMemory(prefs);
-  final names = <String>[];
-  if (owner.isNotEmpty && repo.isNotEmpty) {
-    names.add('$owner/$repo');
-  } else {
-    for (final key in prefs.getKeys()) {
-      const prefix = 'wx.chats.';
-      if (key.startsWith(prefix)) names.add(key.substring(prefix.length));
-    }
-  }
+  final names = owner.isNotEmpty && repo.isNotEmpty
+      ? ['$owner/$repo']
+      : memory.savedChatNames().toList();
   for (final name in names) {
     final store = memory.loadChats(name);
     final known = store.sessions.any((session) => session.id == sessionId) ||
@@ -216,14 +210,13 @@ RepoChatStore? appendRepoTranscript(
 }
 
 Future<bool> _backfillBook(
-  SharedPreferences prefs,
+  AppMemory memory,
   String bookId,
   String sessionId,
   String question,
   String answer,
   String turnId,
 ) async {
-  final memory = AppMemory(prefs);
   final store = memory.loadBookChats(bookId);
   final next = appendBookTranscript(
     store,

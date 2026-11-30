@@ -39,12 +39,13 @@ class BookReadingResume {
 
 /// Last reading position per book (chapter index + scroll offset).
 class BookReadingProgress {
-  BookReadingProgress(this.prefs);
+  BookReadingProgress(this.prefs, {this.keyPrefix = ''});
 
   final SharedPreferences prefs;
+  final String keyPrefix;
 
-  static String _posKey(String bookId) => 'wx.bookPos.$bookId';
-  static String _openedKey(String bookId) => 'wx.bookOpened.$bookId';
+  String _posKey(String bookId) => '${keyPrefix}wx.bookPos.$bookId';
+  String _openedKey(String bookId) => '${keyPrefix}wx.bookOpened.$bookId';
 
   DateTime? openedAt(String bookId) {
     final raw = prefs.getString(_openedKey(bookId));

@@ -187,7 +187,7 @@ class _BookReaderPageState extends State<BookReaderPage> with WidgetsBindingObse
 
   void _hydratePrefs(SharedPreferences? prefs) {
     if (prefs == null) return;
-    _progress = BookReadingProgress(prefs);
+    _progress = BookReadingProgress(prefs, keyPrefix: widget.memory?.keyPrefix ?? '');
     _readerPrefs = BookReaderPrefs(prefs);
     _settings = _readerPrefs!.load();
     _applySystemChrome();

@@ -11,9 +11,21 @@ import 'turn_answers.dart';
 
 /// Local-only place memory. Never stores tokens, API keys, or OAuth secrets.
 class AppMemory {
-  AppMemory(this.prefs);
+  AppMemory(this.prefs, {String serviceUrl = ''})
+      : keyPrefix = serviceUrl.isEmpty
+            ? ''
+            : 'wx.service.${Uri.encodeComponent(serviceUrl)}.';
 
   final SharedPreferences prefs;
+  final String keyPrefix;
+  String _scoped(String key) => '$keyPrefix$key';
+
+  Iterable<String> savedChatNames() sync* {
+    final prefix = _scoped('wx.chats.');
+    for (final key in prefs.getKeys()) {
+      if (key.startsWith(prefix)) yield key.substring(prefix.length);
+    }
+  }
 
   static const lastRepoKey = 'wx.lastRepo';
   static const syncRepoOnOpenKey = 'wx.syncRepoOnOpen';
@@ -44,11 +56,12 @@ class AppMemory {
     }
   }
 
-  bool agentModeFor(String fullName) => prefs.getBool(agentModeKey(fullName)) ?? false;
+  bool agentModeFor(String fullName) => prefs.getBool(_scoped(agentModeKey(fullName))) ?? false;
 
   Future<void> saveAgentMode(String fullName, bool enabled) {
-    if (!enabled) return prefs.remove(agentModeKey(fullName));
-    return prefs.setBool(agentModeKey(fullName), true);
+    final key = _scoped(agentModeKey(fullName));
+    if (!enabled) return prefs.remove(key);
+    return prefs.setBool(key, true);
   }
 
   bool voiceHoldTipDismissed() => prefs.getBool(voiceHoldTipDismissedKey) ?? false;
@@ -59,7 +72,7 @@ class AppMemory {
 
   Future<void> dismissVoiceHoldTip() => prefs.setBool(voiceHoldTipDismissedKey, true);
 
-  String ttsVoice() => resolveVolcTtsVoice(prefs.getString(ttsVoiceKey)).id;
+  String ttsVoice() => resolveVolcTtsVoice(prefs.getString(_scoped(ttsVoiceKey))).id;
 
   AskEngineChoice _readAskEngine(String? primary, String? fallback) {
     return parseAskEngineChoice(primary ?? fallback);
@@ -110,11 +123,11 @@ class AppMemory {
 
   Future<void> saveTtsVoice(String voice) {
     final id = sanitizeVolcTtsVoice(voice);
-    return prefs.setString(ttsVoiceKey, id.isEmpty ? kDefaultVolcTtsVoice : id);
+    return prefs.setString(_scoped(ttsVoiceKey), id.isEmpty ? kDefaultVolcTtsVoice : id);
   }
 
   RepoItem? lastRepo() {
-    final raw = prefs.getString(lastRepoKey);
+    final raw = prefs.getString(_scoped(lastRepoKey));
     if (raw == null || raw.isEmpty) return null;
     try {
       final decoded = jsonDecode(raw);
@@ -126,12 +139,12 @@ class AppMemory {
   }
 
   Future<void> saveLastRepo(RepoItem repo) async {
-    await prefs.setString(lastRepoKey, jsonEncode(repo.toJson()));
+    await prefs.setString(_scoped(lastRepoKey), jsonEncode(repo.toJson()));
     await rememberOpened(repo);
   }
 
   List<RepoItem> recentRepos() {
-    final raw = prefs.getString(recentReposKey);
+    final raw = prefs.getString(_scoped(recentReposKey));
     if (raw == null || raw.isEmpty) {
       final last = lastRepo();
       return last == null ? const [] : [last];
@@ -154,7 +167,7 @@ class AppMemory {
       ...recentRepos().where((item) => item.fullName != repo.fullName),
     ];
     return prefs.setString(
-      recentReposKey,
+      _scoped(recentReposKey),
       jsonEncode(next.take(8).map((item) => item.toJson()).toList()),
     );
   }
@@ -179,20 +192,21 @@ class AppMemory {
       add(repo);
     }
     return prefs.setString(
-      recentReposKey,
+      _scoped(recentReposKey),
       jsonEncode(next.take(8).map((item) => item.toJson()).toList()),
     );
   }
 
-  String githubLogin() => prefs.getString(githubLoginKey) ?? '';
+  String githubLogin() => prefs.getString(_scoped(githubLoginKey)) ?? '';
 
   Future<void> saveGithubLogin(String login) {
-    if (login.isEmpty) return prefs.remove(githubLoginKey);
-    return prefs.setString(githubLoginKey, login);
+    final key = _scoped(githubLoginKey);
+    if (login.isEmpty) return prefs.remove(key);
+    return prefs.setString(key, login);
   }
 
   RepoChatStore loadChats(String fullName) {
-    final raw = prefs.getString(chatsKey(fullName));
+    final raw = prefs.getString(_scoped(chatsKey(fullName)));
     if (raw == null || raw.isEmpty) return RepoChatStore.empty();
     try {
       final decoded = jsonDecode(raw);
@@ -204,11 +218,11 @@ class AppMemory {
   }
 
   Future<void> saveChats(String fullName, RepoChatStore store) {
-    return prefs.setString(chatsKey(fullName), jsonEncode(store.toJson()));
+    return prefs.setString(_scoped(chatsKey(fullName)), jsonEncode(store.toJson()));
   }
 
   BookChatStore loadBookChats(String bookId) {
-    final raw = prefs.getString(bookChatsKey(bookId));
+    final raw = prefs.getString(_scoped(bookChatsKey(bookId)));
     if (raw == null || raw.isEmpty) return BookChatStore.empty();
     try {
       final decoded = jsonDecode(raw);
@@ -220,7 +234,7 @@ class AppMemory {
   }
 
   Future<void> saveBookChats(String bookId, BookChatStore store) {
-    return prefs.setString(bookChatsKey(bookId), jsonEncode(store.toJson()));
+    return prefs.setString(_scoped(bookChatsKey(bookId)), jsonEncode(store.toJson()));
   }
 }
 

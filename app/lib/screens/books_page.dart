@@ -15,12 +15,14 @@ class BooksPage extends StatefulWidget {
     required this.onBack,
     required this.onRead,
     this.prefs,
+    this.keyPrefix = '',
   });
 
   final WenxiangApi api;
   final VoidCallback onBack;
   final Future<void> Function(BookItem book, {bool expandAsk}) onRead;
   final SharedPreferences? prefs;
+  final String keyPrefix;
 
   @override
   State<BooksPage> createState() => _BooksPageState();
@@ -50,7 +52,9 @@ class _BooksPageState extends State<BooksPage> {
     try {
       final books = await widget.api.listBooks();
       final prefs = await _prefs();
-      final progress = prefs == null ? null : BookReadingProgress(prefs);
+      final progress = prefs == null
+          ? null
+          : BookReadingProgress(prefs, keyPrefix: widget.keyPrefix);
       final sorted = progress == null
           ? books
           : sortByLastOpened(books, (book) => progress.openedAt(book.id));
@@ -83,7 +87,7 @@ class _BooksPageState extends State<BooksPage> {
       await widget.api.deleteBook(book.id);
       final prefs = await _prefs();
       if (prefs != null) {
-        await BookReadingProgress(prefs).clear(book.id);
+        await BookReadingProgress(prefs, keyPrefix: widget.keyPrefix).clear(book.id);
       }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

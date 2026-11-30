@@ -98,6 +98,7 @@ class WenxiangApi {
 
   String baseUrl;
   final String _tunnelUrl;
+  String get publicUrl => _tunnelUrl;
   final String apiKey;
   final ValueNotifier<int> linkEpoch = ValueNotifier(0);
   Future<void>? _preferring;

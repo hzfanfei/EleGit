@@ -5,14 +5,16 @@
 //   node scripts/build-android.mjs
 //   WENXIANG_STATIC_DIR=/path/to/static node scripts/build-android.mjs
 //
-// Always compiles in repo-root .env (WENXIANG_PUBLIC_URL, WENXIANG_API_KEY)
+// Compiles in the app connection settings from repo-root .env by default.
 // and builds arm64 only. Each successful run increments the +build in
 // app/pubspec.yaml. A failed run puts that number back.
 //
 // Output naming: 问象-v<versionName>-<buildNumber>.apk
 //   e.g. 问象-v0.1.0-2.apk
 
-import { readFileSync, writeFileSync, copyFileSync, existsSync, mkdirSync } from "node:fs";
+import {
+  readFileSync, writeFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync,
+} from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -46,29 +48,9 @@ export function replaceVersionLine(text, name, build) {
 }
 
 function main() {
-  const { name, build } = parseVersion(readFileSync(pubspecFile, "utf8"));
-  const previous = build || "0";
-  const next = nextBuildNumber(previous);
-  const original = readFileSync(pubspecFile, "utf8");
-  writeFileSync(pubspecFile, replaceVersionLine(original, name, next));
-  console.log(`[build-android] build ${previous} → ${next}`);
-
-  const tag = `v${name}-${next}`;
-  const finalName = `问象-${tag}.apk`;
-  const apkSrc = path.join(root, "app", "build", "app", "outputs", "flutter-apk", "app-release.apk");
-  const defaultStaticDir = path.join(process.env.USERPROFILE || process.env.HOME || "", "wenxiang", "static");
-  const staticDir = process.env.WENXIANG_STATIC_DIR || defaultStaticDir;
-  const dest = path.join(staticDir, finalName);
-
-  console.log(`[build-android] version=${name} build=${next}`);
-  console.log(`[build-android] 输出：${dest}`);
-
-  const envFile = path.join(root, ".env");
+  const envFile = process.env.WENXIANG_ANDROID_ENV_FILE || path.join(root, ".env");
   if (!existsSync(envFile)) {
-    writeFileSync(pubspecFile, original);
-    console.error(`[build-android] 找不到 ${envFile}`);
-    console.error("[build-android] 安装包需要 .env 里的 WENXIANG_PUBLIC_URL 和 WENXIANG_API_KEY");
-    process.exit(1);
+    throw new Error(`找不到 ${envFile}。请提供原服务的 WENXIANG_PUBLIC_URL 和 WENXIANG_API_KEY。`);
   }
   const envText = readFileSync(envFile, "utf8");
   function envValue(key) {
@@ -76,13 +58,32 @@ function main() {
     if (!line) return "";
     return line.slice(key.length + 1).trim().replace(/^['"]|['"]$/g, "");
   }
-  if (!envValue("WENXIANG_PUBLIC_URL") || !envValue("WENXIANG_API_KEY")) {
-    writeFileSync(pubspecFile, original);
-    console.error("[build-android] .env 里需要填写 WENXIANG_PUBLIC_URL 和 WENXIANG_API_KEY");
-    process.exit(1);
+  const defines = {};
+  for (const key of [
+    "WENXIANG_PUBLIC_URL", "WENXIANG_API_KEY",
+    "WENXIANG_SECONDARY_PUBLIC_URL", "WENXIANG_SECONDARY_API_KEY",
+  ]) {
+    const value = envValue(key);
+    if (value) defines[key] = value;
+  }
+  if (!defines.WENXIANG_PUBLIC_URL || !defines.WENXIANG_API_KEY) {
+    throw new Error("打包配置需要填写 WENXIANG_PUBLIC_URL 和 WENXIANG_API_KEY");
   }
 
-  const flutterBat = path.join("C:", "flutter", "bin", "flutter.bat");
+  const original = readFileSync(pubspecFile, "utf8");
+  const { name, build } = parseVersion(original);
+  const previous = build || "0";
+  const next = nextBuildNumber(previous);
+  const appDir = path.join(root, "app");
+  const defaultStaticDir = path.join(process.env.USERPROFILE || process.env.HOME || "", "wenxiang", "static");
+  const staticDir = process.env.WENXIANG_STATIC_DIR || defaultStaticDir;
+  const dest = path.join(staticDir, `问象-v${name}-${next}.apk`);
+  const apkSrc = path.join(appDir, "build", "app", "outputs", "flutter-apk", "app-release.apk");
+
+  const windows = process.platform === "win32";
+  const flutter = windows ? path.join("C:", "flutter", "bin", "flutter.bat") : "flutter";
+  const definesDir = mkdtempSync(path.join(appDir, ".env.android-"));
+  const definesFile = path.join(definesDir, "defines.json");
   const flutterArgs = [
     "build",
     "apk",
@@ -93,31 +94,40 @@ function main() {
     name,
     "--build-number",
     next,
-    "--dart-define-from-file=../.env",
+    `--dart-define-from-file=${path.relative(appDir, definesFile)}`,
   ];
-  console.log(`[build-android] 执行：${flutterBat} ${flutterArgs.join(" ")}`);
-  const built = spawnSync(flutterBat, flutterArgs, {
-    cwd: path.join(root, "app"),
-    stdio: "inherit",
-    shell: true,
-  });
-
-  if (built.status !== 0) {
+  try {
+    writeFileSync(definesFile, JSON.stringify(defines), { mode: 0o600 });
+    writeFileSync(pubspecFile, replaceVersionLine(original, name, next));
+    console.log(`[build-android] build ${previous} → ${next}`);
+    console.log(`[build-android] 执行：${flutter} ${flutterArgs.join(" ")}`);
+    const built = spawnSync(flutter, flutterArgs, {
+      cwd: appDir,
+      stdio: "inherit",
+      shell: windows,
+    });
+    if (built.error) throw built.error;
+    if (built.status !== 0) {
+      throw new Error(`flutter build apk 失败 (exit ${built.status ?? built.signal})`);
+    }
+    if (!existsSync(apkSrc)) throw new Error(`找不到产物：${apkSrc}`);
+    mkdirSync(staticDir, { recursive: true });
+    copyFileSync(apkSrc, dest);
+    console.log(`[build-android] OK → ${dest}`);
+  } catch (err) {
     writeFileSync(pubspecFile, original);
-    console.error(`[build-android] flutter build apk 失败 (exit ${built.status})，build 号已退回 ${previous}`);
-    process.exit(built.status || 1);
+    throw err;
+  } finally {
+    rmSync(definesDir, { recursive: true, force: true });
   }
-
-  if (!existsSync(apkSrc)) {
-    writeFileSync(pubspecFile, original);
-    console.error(`[build-android] 找不到产物：${apkSrc}`);
-    process.exit(1);
-  }
-
-  mkdirSync(staticDir, { recursive: true });
-  copyFileSync(apkSrc, dest);
-  console.log(`[build-android] OK → ${dest}`);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) main();
+if (isMain) {
+  try {
+    main();
+  } catch (err) {
+    console.error(`[build-android] ${err.message}`);
+    process.exitCode = 1;
+  }
+}

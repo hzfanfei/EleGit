@@ -9,6 +9,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:web_socket_channel/status.dart' as ws_status;
 
 import '../api/wenxiang_api.dart';
+import '../persist/app_memory.dart';
 import '../persist/chat_backfill.dart';
 import 'background_sync.dart';
 
@@ -92,6 +93,7 @@ class NotificationCenter {
   static const _enabledPrefKey = 'wenxiang_notifications_enabled';
 
   WenxiangApi? _api;
+  AppMemory? _memory;
   WebSocketChannel? _channel;
   StreamSubscription<dynamic>? _channelSub;
   Timer? _retryTimer;
@@ -148,20 +150,37 @@ class NotificationCenter {
   }
 
   /// Begin (or stop) live notification delivery.
-  Future<void> setEnabled(WenxiangApi api, {required bool want}) async {
+  Future<void> setEnabled(
+    WenxiangApi api, {
+    required bool want,
+    AppMemory? memory,
+  }) async {
     _api = api;
+    _memory = memory;
     final prefs = await SharedPreferences.getInstance();
+    if (!identical(api, _api)) return;
     await prefs.setBool(_enabledPrefKey, want);
     enabled.value = want;
+    if (!identical(api, _api)) return;
     if (want) {
-      if (!await _ensurePermission()) return;
+      if (!await _ensurePermission() || !identical(api, _api)) return;
       await BackgroundSync.acquire(api);
+      if (!identical(api, _api)) return;
       await connect();
       await fetchAndShowUnread();
     } else {
       await BackgroundSync.release();
       await disconnect();
     }
+  }
+
+  Future<void> resetService(WenxiangApi api) async {
+    _api = api;
+    _memory = null;
+    _alertedTurns.clear();
+    unreadCount.value = 0;
+    inboxProgressHint.value = null;
+    await Future.wait([disconnect(), BackgroundSync.release()]);
   }
 
   Future<bool> _ensurePermission() async {
@@ -193,11 +212,11 @@ class NotificationCenter {
       final channel = WebSocketChannel.connect(uri);
       _channel = channel;
       _channelSub = channel.stream.listen(
-        _onMessage,
-        onDone: _onDone,
+        (raw) => _onMessage(raw, api),
+        onDone: () => _onDone(channel),
         onError: (Object e) {
           debugPrint('NotificationCenter ws error: $e');
-          _onDone();
+          _onDone(channel);
         },
         cancelOnError: true,
       );
@@ -243,7 +262,8 @@ class NotificationCenter {
     });
   }
 
-  Future<void> _onMessage(dynamic raw) async {
+  Future<void> _onMessage(dynamic raw, WenxiangApi api) async {
+    if (!identical(api, _api)) return;
     if (raw is! String) return;
     Map<String, dynamic>? payload;
     try {
@@ -256,7 +276,7 @@ class NotificationCenter {
       final list = (payload['items'] as List?) ?? const [];
       for (final entry in list) {
         if (entry is Map) {
-          await _showItem(InboxItem.fromJson(Map<String, dynamic>.from(entry)));
+          await _showItem(InboxItem.fromJson(Map<String, dynamic>.from(entry)), api);
         }
       }
       return;
@@ -264,7 +284,7 @@ class NotificationCenter {
     if (type == 'inbox') {
       final entry = payload['item'];
       if (entry is Map) {
-        await _showItem(InboxItem.fromJson(Map<String, dynamic>.from(entry)));
+        await _showItem(InboxItem.fromJson(Map<String, dynamic>.from(entry)), api);
       }
       return;
     }
@@ -273,7 +293,8 @@ class NotificationCenter {
     }
   }
 
-  void _onDone() {
+  void _onDone(WebSocketChannel channel) {
+    if (!identical(channel, _channel)) return;
     _channel = null;
     _channelSub = null;
     connectivity.value = Connectivity.idle;
@@ -281,15 +302,19 @@ class NotificationCenter {
   }
 
   /// The in-app inbox poll found a finished turn. Alert once for that turn id.
-  Future<void> notifyPolledFinish(Map<String, dynamic> json) async {
+  Future<void> notifyPolledFinish(
+    Map<String, dynamic> json,
+    WenxiangApi source,
+  ) async {
     if (!enabled.value) return;
+    if (_api != null && !identical(source, _api)) return;
     if (json['partial'] == true) return;
     final raw = Map<String, dynamic>.from(json);
     final body = (raw['body'] ?? '').toString().trim();
     final answer = (raw['answer'] ?? '').toString().trim();
     if (body.isEmpty && answer.isEmpty) return;
     if (body.isEmpty) raw['body'] = answer;
-    await _showItem(InboxItem.fromJson(raw));
+    await _showItem(InboxItem.fromJson(raw), _api);
   }
 
   /// Generic, page-scoped alert; never saves temporary text or backfills history.
@@ -314,18 +339,20 @@ class NotificationCenter {
   Future<void> fetchAndShowUnread() async {
     final api = _api;
     if (api == null) return;
+    final memory = _memory;
     try {
       final res = await api.fetchInbox();
       final list = (res['items'] as List?) ?? const [];
       var unread = 0;
       var backfilled = 0;
       for (final entry in list) {
+        if (!identical(api, _api)) return;
         if (entry is! Map) continue;
         final item = InboxItem.fromJson(Map<String, dynamic>.from(entry));
         if (item.partial) continue;
         if (!item.read) {
           unread++;
-          await _showItem(item);
+          await _showItem(item, api);
           continue;
         }
         // The background service already posted the system notification, and
@@ -343,12 +370,13 @@ class NotificationCenter {
             repo: item.repo ?? '',
             bookId: item.bookId ?? '',
             turnId: item.turnId ?? '',
+            memory: memory,
           );
         } catch (err) {
           debugPrint('Chat backfill failed: $err');
         }
       }
-      unreadCount.value = unread;
+      if (identical(api, _api)) unreadCount.value = unread;
     } catch (err) {
       debugPrint('fetchInbox failed: $err');
     }
@@ -364,7 +392,8 @@ class NotificationCenter {
     return true;
   }
 
-  Future<void> _showItem(InboxItem item) async {
+  Future<void> _showItem(InboxItem item, WenxiangApi? api) async {
+    if (!identical(api, _api)) return;
     if (item.partial) {
       final activity = (item.activity ?? '').trim();
       final answer = (item.answer ?? '').trim();
@@ -391,11 +420,12 @@ class NotificationCenter {
         repo: item.repo ?? '',
         bookId: item.bookId ?? '',
         turnId: item.turnId ?? '',
+        memory: _memory,
       );
     } catch (err) {
       debugPrint('Chat backfill failed: $err');
     }
-    if (!toast) return;
+    if (!toast || !identical(api, _api)) return;
     debugAlertCount++;
     if (!Platform.isAndroid) return;
     final plugin = FlutterLocalNotificationsPlugin();
@@ -421,7 +451,7 @@ class NotificationCenter {
       );
       final id = item.id.trim();
       if (id.isNotEmpty) {
-        await _api?.markInboxRead(id);
+        await api?.markInboxRead(id);
       }
     } catch (err) {
       _alertedTurns.remove(alertKey);

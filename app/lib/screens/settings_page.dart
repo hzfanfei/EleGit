@@ -20,11 +20,20 @@ import '../widgets/wx_edge_back.dart';
 import 'log_center_page.dart';
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key, this.api, this.memory, this.onBack});
+  const SettingsPage({
+    super.key,
+    this.api,
+    this.memory,
+    this.onBack,
+    this.serviceLabel,
+    this.onSelectService,
+  });
 
   final WenxiangApi? api;
   final AppMemory? memory;
   final VoidCallback? onBack;
+  final String? serviceLabel;
+  final VoidCallback? onSelectService;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -221,7 +230,11 @@ class _SettingsPageState extends State<SettingsPage> {
       _notificationError = null;
     });
     try {
-      await NotificationCenter.instance.setEnabled(api, want: enabled);
+      await NotificationCenter.instance.setEnabled(
+        api,
+        want: enabled,
+        memory: _memory,
+      );
     } catch (err) {
       if (mounted) setState(() => _notificationError = '通知设置保存失败：$err');
     } finally {
@@ -298,6 +311,15 @@ class _SettingsPageState extends State<SettingsPage> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(Wx.inset, 18, Wx.inset, 32),
                 children: [
+                  if (widget.onSelectService != null)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.dns_outlined),
+                      title: const Text('连接服务'),
+                      subtitle: Text(widget.serviceLabel ?? ''),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: widget.onSelectService,
+                    ),
                   CodexScopeSettings(api: widget.api),
                   const SizedBox(height: 28),
                   Text('仓库', style: Theme.of(context).textTheme.titleMedium),

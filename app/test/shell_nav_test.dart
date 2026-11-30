@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:wenxiang/api/wenxiang_api.dart';
 import 'package:wenxiang/models.dart';
 import 'package:wenxiang/chat/running_sessions.dart';
 import 'package:wenxiang/persist/app_memory.dart';
 import 'package:wenxiang/screens/shell_page.dart';
 import 'package:wenxiang/screens/chat_page.dart';
 import 'package:wenxiang/theme.dart';
+import 'package:wenxiang/utils/notification_center.dart';
 
 import 'support/fake_api.dart';
 
@@ -151,6 +153,96 @@ void main() {
     expect(api.checkoutCalls, 0);
   });
 
+  testWidgets('service choice persists and keeps repo memory with its service',
+      (tester) async {
+    final store = await memory();
+    await store.saveLastRepo(sampleRepo());
+    final primary = FakeWenxiangApi();
+    final secondary = _SecondaryApi();
+    Widget app() => MaterialApp(
+          theme: _theme(),
+          home: ShellPage(api: primary, secondaryApi: secondary, memory: store),
+        );
+    addTearDown(() async {
+      await NotificationCenter.instance.setEnabled(primary, want: false);
+    });
+
+    Future<void> choose(String label) async {
+      await tester.tap(find.byTooltip('设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('连接服务'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, label).last);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    expect(find.text('继续上次'), findsOneWidget);
+    await choose('第二套服务');
+    expect(find.text('继续上次'), findsNothing);
+    expect(store.prefs.getString('wx.connectedService'), 'secondary');
+    expect(secondary.statusCalls, greaterThan(0));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    final previousCalls = secondary.statusCalls;
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    expect(secondary.statusCalls, greaterThan(previousCalls));
+    expect(find.text('继续上次'), findsNothing);
+
+    await choose('原服务');
+    expect(find.text('继续上次'), findsOneWidget);
+    expect(store.prefs.getString('wx.connectedService'), 'primary');
+  });
+
+  testWidgets('failed switch keeps the previous connection and can be retried',
+      (tester) async {
+    final store = await memory();
+    final primary = FakeWenxiangApi();
+    final secondary = _SecondaryApi()..available = false;
+    await tester.pumpWidget(MaterialApp(
+      theme: _theme(),
+      home: ShellPage(api: primary, secondaryApi: secondary, memory: store),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('连接服务'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('第二套服务'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('无法连接第二套服务'), findsOneWidget);
+    expect(store.prefs.getString('wx.connectedService'), isNull);
+
+    secondary.available = true;
+    await tester.tap(find.text('第二套服务'));
+    await tester.pumpAndSettle();
+    expect(find.text('搜索仓库名'), findsOneWidget);
+    expect(store.prefs.getString('wx.connectedService'), 'secondary');
+  });
+
+  testWidgets('an offline saved service can be changed on the startup screen',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({'wx.connectedService': 'secondary'});
+    final prefs = await SharedPreferences.getInstance();
+    await tester.pumpWidget(MaterialApp(
+      theme: _theme(),
+      home: ShellPage(
+        api: FakeWenxiangApi(),
+        secondaryApi: _SecondaryApi()..available = false,
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('连接服务'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('原服务'));
+    await tester.pumpAndSettle();
+    expect(find.text('搜索仓库名'), findsOneWidget);
+    expect(prefs.getString('wx.connectedService'), 'primary');
+  });
+
   testWidgets('not logged in shows local repos on repo home', (tester) async {
     final store = await memory();
     await tester.pumpWidget(
@@ -288,4 +380,18 @@ void main() {
     expect(find.byType(ShellPage), findsOneWidget);
     expect(find.text('搜索仓库名'), findsOneWidget);
   });
+}
+
+class _SecondaryApi extends FakeWenxiangApi {
+  _SecondaryApi() : super(githubLogin: 'secondary');
+
+  bool available = true;
+  int statusCalls = 0;
+
+  @override
+  Future<ServerStatus> status() async {
+    statusCalls++;
+    if (!available) throw ApiException('Missing or invalid X-Wenxiang-Key');
+    return super.status();
+  }
 }

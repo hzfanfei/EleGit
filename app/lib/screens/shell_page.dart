@@ -28,10 +28,23 @@ import 'temporary_chat_page.dart';
 
 enum AppStep { boot, repos, books, files, chat, bookRead, temporaryChat }
 
+enum _Service {
+  primary('原服务'),
+  secondary('第二套服务');
+
+  const _Service(this.label);
+  final String label;
+
+  static const preference = 'wx.connectedService';
+}
+
+typedef _ServiceChoice = ({_Service service, ServerStatus status});
+
 class ShellPage extends StatefulWidget {
-  const ShellPage({super.key, this.api, this.memory});
+  const ShellPage({super.key, this.api, this.secondaryApi, this.memory});
 
   final WenxiangApi? api;
+  final WenxiangApi? secondaryApi;
   final AppMemory? memory;
 
   @override
@@ -40,11 +53,23 @@ class ShellPage extends StatefulWidget {
 
 class ShellPageState extends State<ShellPage> with WidgetsBindingObserver {
   AppStep _step = AppStep.boot;
-  late final WenxiangApi _api = widget.api ??
+  late final WenxiangApi _primary = widget.api ??
       WenxiangApi(
         baseUrl: AppEnv.publicUrl,
         apiKey: AppEnv.apiKey,
       );
+  late final WenxiangApi _secondary = widget.secondaryApi ??
+      WenxiangApi(
+        baseUrl: AppEnv.secondaryPublicUrl,
+        apiKey: AppEnv.secondaryApiKey,
+      );
+  _Service _service = _Service.primary;
+  WenxiangApi get _api => _apiFor(_service);
+  WenxiangApi _apiFor(_Service service) =>
+      service == _Service.primary ? _primary : _secondary;
+
+  bool _restoredService = false;
+  AppMemory? _primaryMemory;
   AppMemory? _memory;
   RepoItem? _repo;
   BookItem? _book;
@@ -55,7 +80,7 @@ class ShellPageState extends State<ShellPage> with WidgetsBindingObserver {
   String _githubLogin = '';
   bool _githubConnected = false;
   bool _oauthAutoStart = false;
-  final _reposKey = GlobalKey<ReposPageState>();
+  var _reposKey = GlobalKey<ReposPageState>();
   bool _chatLeavePrompt = false;
   String? _requestedSessionId;
 
@@ -65,12 +90,11 @@ class ShellPageState extends State<ShellPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _memory = widget.memory;
+    _primaryMemory = _memory = widget.memory;
     _lastRepo = _memory?.lastRepo();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _boot();
-      _uploadClientErrors();
     });
   }
 
@@ -82,6 +106,7 @@ class ShellPageState extends State<ShellPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_booting) return;
     if (state == AppLifecycleState.resumed) {
       unawaited(_refreshRoute());
       unawaited(_api.reportPresence('foreground'));
@@ -102,11 +127,12 @@ class ShellPageState extends State<ShellPage> with WidgetsBindingObserver {
   Future<void> _uploadClientErrors() async {
     if (_uploadingClientErrors) return;
     _uploadingClientErrors = true;
+    final api = _api;
     try {
       for (var round = 0; round < 5; round += 1) {
         final batch = await ClientErrorLog.instance.peek(40, unsyncedOnly: true);
-        if (batch.isEmpty) return;
-        final accepted = await _api.uploadClientLogs(
+        if (batch.isEmpty || !identical(api, _api)) return;
+        final accepted = await api.uploadClientLogs(
           batch,
           platform: Platform.operatingSystem,
         );
@@ -126,35 +152,65 @@ class ShellPageState extends State<ShellPage> with WidgetsBindingObserver {
     final existing = _memory;
     if (existing != null) return existing;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final created = AppMemory(prefs);
-      _memory = created;
-      return created;
+      final primary = _primaryMemory ??=
+          AppMemory(await SharedPreferences.getInstance());
+      return _memory = _service == _Service.primary
+          ? primary
+          : AppMemory(primary.prefs, serviceUrl: _secondary.publicUrl);
     } catch (_) {
       return null;
     }
   }
 
-  Future<void> _boot() async {
+  Future<ServerStatus> _connect(WenxiangApi api) async {
+    await api.ping();
+    return api.status();
+  }
+
+  Future<void> _boot({_ServiceChoice? choice}) async {
     setState(() {
       _booting = true;
       _bootError = null;
       _step = AppStep.boot;
+      if (choice != null) {
+        _service = choice.service;
+        _memory = null;
+        _lastRepo = null;
+        _repo = null;
+        _book = null;
+        _requestedSessionId = null;
+        _reposKey = GlobalKey<ReposPageState>();
+      }
     });
     try {
+      if (!_restoredService) {
+        final prefs = (await _ensureMemory())?.prefs;
+        if (prefs?.getString(_Service.preference) == _Service.secondary.name &&
+            _secondary.apiKey.trim().isNotEmpty) {
+          _service = _Service.secondary;
+          _memory = null;
+          _lastRepo = null;
+        }
+        _restoredService = true;
+      }
+      if (choice != null) await NotificationCenter.instance.resetService(_api);
       final memory = await _ensureMemory();
-      await _api.ping();
-      final status = await _api.status();
-      final before = _api.baseUrl;
-      await _api.preferLan(status.lanUrls);
       if (!mounted) return;
-      if (_api.baseUrl != before && NotificationCenter.instance.enabled.value) {
+      final api = _api;
+      final status = choice?.status ?? await _connect(api);
+      final before = api.baseUrl;
+      await api.preferLan(status.lanUrls);
+      if (!mounted) return;
+      if (api.baseUrl != before && NotificationCenter.instance.enabled.value) {
         await NotificationCenter.instance.disconnect();
       }
+      if (!mounted) return;
       setState(() {
         _booting = false;
         _githubConnected = status.githubConnected;
-        _githubLogin = status.githubLogin.isNotEmpty ? status.githubLogin : (memory?.githubLogin() ?? '');
+        _githubLogin = status.githubLogin.isNotEmpty
+            ? status.githubLogin
+            : (memory?.githubLogin() ?? '');
         _oauthAutoStart = false;
         _lastRepo = memory?.lastRepo() ?? _lastRepo;
         _step = AppStep.repos;
@@ -162,10 +218,15 @@ class ShellPageState extends State<ShellPage> with WidgetsBindingObserver {
       if (status.githubLogin.isNotEmpty) {
         await memory?.saveGithubLogin(status.githubLogin);
       }
-      unawaited(_api.reportPresence('foreground'));
+      if (!mounted || !identical(api, _api)) return;
+      unawaited(api.reportPresence('foreground'));
       if (NotificationCenter.instance.enabled.value) {
         // user opted in previously — restart the inbox socket now that api/key are known.
-        unawaited(NotificationCenter.instance.setEnabled(_api, want: true));
+        unawaited(NotificationCenter.instance.setEnabled(
+          api,
+          want: true,
+          memory: memory,
+        ));
       }
     } catch (err) {
       if (!mounted) return;
@@ -174,32 +235,39 @@ class ShellPageState extends State<ShellPage> with WidgetsBindingObserver {
         _bootError = humanizeError(err);
         _step = AppStep.boot;
       });
+    } finally {
+      if (mounted) unawaited(_uploadClientErrors());
     }
   }
 
   Future<void> _refreshRoute() async {
-    final before = _api.baseUrl;
+    final api = _api;
+    final before = api.baseUrl;
     try {
-      await _api.preferLan(const []);
-      final status = await _api.status();
-      await _api.preferLan(status.lanUrls);
-      if (_api.baseUrl != before && NotificationCenter.instance.enabled.value) {
+      await api.preferLan(const []);
+      final status = await api.status();
+      await api.preferLan(status.lanUrls);
+      if (!identical(api, _api)) return;
+      if (api.baseUrl != before && NotificationCenter.instance.enabled.value) {
         await NotificationCenter.instance.disconnect();
-        unawaited(NotificationCenter.instance.connect());
+        if (identical(api, _api)) {
+          unawaited(NotificationCenter.instance.connect());
+        }
       }
     } catch (_) {
-      await _api.preferLan(const []);
+      await api.preferLan(const []);
     }
     if (mounted) setState(() {});
   }
 
   Future<void> _onAuthorized() async {
-    final status = await _api.status();
-    final memory = await _ensureMemory();
+    final api = _api;
+    final memory = _memory;
+    final status = await api.status();
     if (status.githubLogin.isNotEmpty) {
       await memory?.saveGithubLogin(status.githubLogin);
     }
-    if (!mounted) return;
+    if (!mounted || !identical(api, _api)) return;
     setState(() {
       _githubConnected = status.githubConnected;
       _githubLogin = status.githubLogin;
@@ -239,12 +307,57 @@ class ShellPageState extends State<ShellPage> with WidgetsBindingObserver {
     setState(() => _step = AppStep.files);
   }
 
-  void _openSettings() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => SettingsPage(api: _api, memory: _memory),
+  Future<_ServiceChoice?> _chooseService(BuildContext context) {
+    return showDialog<_ServiceChoice>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _ServiceDialog(
+        current: _service,
+        urlFor: (service) => _apiFor(service).publicUrl,
+        activate: (service) async {
+          final api = _apiFor(service);
+          if (api.apiKey.trim().isEmpty) {
+            throw ApiException('此安装包未配置${service.label}的连接密钥。');
+          }
+          await api.preferLan(const []);
+          final status = await _connect(api);
+          final prefs = await SharedPreferences.getInstance();
+          try {
+            if (!await prefs.setString(_Service.preference, service.name)) {
+              throw ApiException('无法保存连接设置，请重试。');
+            }
+          } catch (_) {
+            await prefs.reload();
+            rethrow;
+          }
+          return (service: service, status: status);
+        },
       ),
     );
+  }
+
+  Future<void> _openSettings() async {
+    final choice = await Navigator.of(context).push(
+      MaterialPageRoute<_ServiceChoice>(
+        builder: (settingsContext) => SettingsPage(
+          api: _api,
+          memory: _memory,
+          serviceLabel: _service.label,
+          onSelectService: () async {
+            final choice = await _chooseService(settingsContext);
+            if (choice != null && settingsContext.mounted) {
+              Navigator.of(settingsContext).pop(choice);
+            }
+          },
+        ),
+      ),
+    );
+    if (choice != null && mounted) await _boot(choice: choice);
+  }
+
+  Future<void> _chooseServiceFromBoot() async {
+    final choice = await _chooseService(context);
+    if (choice != null && mounted) await _boot(choice: choice);
   }
 
   void _backFromBooks() {
@@ -359,13 +472,14 @@ class ShellPageState extends State<ShellPage> with WidgetsBindingObserver {
             busy: _booting,
             error: _bootError,
             onRetry: _boot,
+            onSelectService: _chooseServiceFromBoot,
           )),
         ),
       ];
     }
     return [
       MaterialPage<void>(
-        key: ValueKey('repos-$_githubConnected-$_githubLogin'),
+        key: ValueKey('repos-${_service.name}-$_githubConnected-$_githubLogin'),
         name: 'repos',
         child: _fit(ReposPage(
           key: _reposKey,
@@ -411,6 +525,7 @@ class ShellPageState extends State<ShellPage> with WidgetsBindingObserver {
             onBack: _backFromBooks,
             onRead: _openBookRead,
             prefs: _memory?.prefs,
+            keyPrefix: _memory?.keyPrefix ?? '',
           )),
         ),
       if (_step == AppStep.bookRead && _book != null)
@@ -472,16 +587,98 @@ class ShellPageState extends State<ShellPage> with WidgetsBindingObserver {
   }
 }
 
+class _ServiceDialog extends StatefulWidget {
+  const _ServiceDialog({
+    required this.current,
+    required this.urlFor,
+    required this.activate,
+  });
+
+  final _Service current;
+  final String Function(_Service) urlFor;
+  final Future<_ServiceChoice> Function(_Service) activate;
+
+  @override
+  State<_ServiceDialog> createState() => _ServiceDialogState();
+}
+
+class _ServiceDialogState extends State<_ServiceDialog> {
+  _Service? _pending;
+  String? _error;
+
+  Future<void> _select(_Service service) async {
+    if (_pending != null) return;
+    setState(() {
+      _pending = service;
+      _error = null;
+    });
+    try {
+      final choice = await widget.activate(service);
+      if (mounted) Navigator.of(context).pop(choice);
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _pending = null;
+        final message = err is ApiException && err.message.contains('X-Wenxiang-Key')
+            ? '请检查此安装包的连接密钥。'
+            : humanizeError(err);
+        _error = '无法连接${service.label}。$message';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: _pending == null,
+      child: AlertDialog(
+        scrollable: true,
+        title: const Text('连接服务'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final service in _Service.values)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(service.label),
+                subtitle: Text(widget.urlFor(service)),
+                selected: service == widget.current,
+                trailing: _pending == service
+                    ? const WxLoading(size: 20)
+                    : service == widget.current
+                        ? const Icon(Icons.check)
+                        : null,
+                onTap: _pending == null && service != widget.current
+                    ? () => _select(service)
+                    : null,
+              ),
+            if (_error != null)
+              Text(_error!, style: const TextStyle(color: Wx.danger)),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: _pending == null ? () => Navigator.of(context).pop() : null,
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _BootPane extends StatelessWidget {
   const _BootPane({
     required this.busy,
     required this.error,
     required this.onRetry,
+    required this.onSelectService,
   });
 
   final bool busy;
   final Object? error;
   final VoidCallback onRetry;
+  final VoidCallback onSelectService;
 
   @override
   Widget build(BuildContext context) {
@@ -518,6 +715,10 @@ class _BootPane extends StatelessWidget {
                   if (error != null && !busy) ...[
                     const SizedBox(height: 28),
                     WxErrorPanel(error: error!, onRetry: onRetry),
+                    TextButton(
+                      onPressed: onSelectService,
+                      child: const Text('连接服务'),
+                    ),
                   ],
                 ],
               ),

@@ -9,4 +9,11 @@ class AppEnv {
     'WENXIANG_API_KEY',
     defaultValue: kDefaultApiKey,
   );
+  static const secondaryPublicUrl = String.fromEnvironment(
+    'WENXIANG_SECONDARY_PUBLIC_URL',
+    defaultValue: 'https://wenxianggs.nas.cpolar.cn',
+  );
+  static const secondaryApiKey = String.fromEnvironment(
+    'WENXIANG_SECONDARY_API_KEY',
+  );
 }
