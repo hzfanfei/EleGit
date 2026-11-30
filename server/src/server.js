@@ -2003,13 +2003,16 @@ startCompanion().catch((err) => {
   process.exit(1);
 });
 
-function shutdownVoiceWorkers() {
+function shutdownCompanion() {
   shutdownFunasrAsrWorker();
   shutdownCosyVoiceTtsWorker();
+  tunnelHealth.stop();
+  httpServer.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 3000).unref();
 }
 
-process.on("SIGINT", () => shutdownVoiceWorkers());
-process.on("SIGTERM", () => shutdownVoiceWorkers());
+process.once("SIGINT", shutdownCompanion);
+process.once("SIGTERM", shutdownCompanion);
 
 function noteCompanionCrash(kind, err) {
   const line = `[${new Date().toISOString()}] ${kind} ${err?.stack || err}\n`;

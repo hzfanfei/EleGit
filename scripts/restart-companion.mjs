@@ -6,14 +6,12 @@
  */
 
 import { spawnSync } from "node:child_process";
-import path from "node:path";
-import { loadLocalEnv, repoRoot } from "../server/src/env.js";
+import { loadLocalEnv } from "../server/src/env.js";
 import { listeningPidsFromNetstat } from "../server/src/listen-pid.js";
 import { publishRestartNoticeLive } from "../server/src/restart-notice.js";
 import { configuredWorkspaceRoot } from "../server/src/workspace.js";
 
-const repo = repoRoot();
-loadLocalEnv(path.join(repo, ".env"));
+loadLocalEnv();
 
 const port = Number(process.env.WENXIANG_PORT || 8787);
 const apiKey = process.env.WENXIANG_API_KEY || "";
@@ -38,6 +36,21 @@ function killListenerOnPort(p) {
       spawnSync("taskkill", ["/PID", String(pid), "/F"], { windowsHide: true });
     }
     return true;
+  }
+  if (process.platform === "darwin") {
+    const out = spawnSync("lsof", ["-nP", "-t", "-a", `-iTCP:${p}`, "-sTCP:LISTEN"], {
+      encoding: "utf8",
+    });
+    if (out.error) throw out.error;
+    const pids = (out.stdout || "").split(/\s+/).map(Number).filter((pid) => pid > 0);
+    for (const pid of pids) {
+      try {
+        process.kill(pid, "SIGTERM");
+      } catch (err) {
+        if (err.code !== "ESRCH") throw err;
+      }
+    }
+    return pids.length > 0;
   }
   const out = spawnSync("sh", ["-c", `fuser -k ${p}/tcp 2>/dev/null || lsof -ti :${p} | xargs -r kill -TERM`], {
     encoding: "utf8",
