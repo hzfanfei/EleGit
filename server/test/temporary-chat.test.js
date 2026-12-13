@@ -36,6 +36,7 @@ function fakeCodex({ ephemeral = true, autoComplete = true } = {}) {
         send({ id: msg.id, result: {} });
         send({ method: "turn/completed", params: { threadId: "thread", turn: { status: "interrupted" } } });
       }
+      if (msg.method === "turn/steer") send({ id: msg.id, result: { turnId: "turn" } });
     }
   });
   return { child, requests };
@@ -93,6 +94,27 @@ test("停止回答会中断当前线程", async () => {
     await chat.interrupt();
     await assert.rejects(prompted, /已停止/);
     assert.equal(fake.requests.filter((r) => r.method === "turn/interrupt").length, 1);
+  } finally { await chat.close(); }
+});
+
+test("临时会话把引导送进当前轮，结束后拒绝引导", async () => {
+  const fake = fakeCodex({ autoComplete: false });
+  const chat = new TemporaryChat({ executable: "fake", spawnImpl: () => fake.child });
+  try {
+    const { promise, resolve } = Promise.withResolvers();
+    const prompted = chat.prompt("当前任务", () => {}, undefined, [], undefined, { onSteerReady: resolve });
+    prompted.catch(() => {});
+    await Promise.race([promise, prompted]);
+    assert.equal(await chat.steer("新指令", []), true);
+    assert.deepEqual(fake.requests.find((r) => r.method === "turn/steer").params, {
+      threadId: "thread",
+      expectedTurnId: "turn",
+      input: [{ type: "text", text: "新指令", text_elements: [] }],
+    });
+    await chat.interrupt();
+    await assert.rejects(prompted, /已停止/);
+    assert.equal(await chat.steer("迟到的引导", []), false);
+    assert.equal(fake.requests.filter((r) => r.method === "turn/start").length, 1);
   } finally { await chat.close(); }
 });
 

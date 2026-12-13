@@ -978,6 +978,31 @@ describe("session store", () => {
 });
 
 describe("AcpChannel", () => {
+  it("steers only the active question and lets the client keep input on an idle race", async () => {
+    const sessions = createSessionStore({
+      resolveCommand: () => ({ path: process.execPath, args: [fakeAcp], provider: "codex" }),
+      spawnImpl: (file, args, opts) => spawn(file, args, {
+        ...opts,
+        env: { ...opts.env, FAKE_ACP_STEERING: "2.5.0", FAKE_ACP_PROMPT_DELAY_MS: "900" },
+      }),
+    });
+    const session = sessions.resolveForChat("owner", "repo", "session");
+    try {
+      const { promise, resolve } = Promise.withResolvers();
+      const pending = sessions.prompt(session, {
+        question: "active prompt", cwd: process.cwd(), turnId: "current", onSteerReady: resolve,
+      });
+      await Promise.race([promise, pending.then(() => assert.fail("Steering was not advertised"))]);
+      assert.equal(await sessions.steer(session.id, "old", "do not send", []), false);
+      assert.equal(await sessions.steer(session.id, "current", "adjust", []), true);
+      assert.equal(await sessions.steer(session.id, "current", "idle", []), false);
+      await pending;
+      assert.equal(await sessions.steer(session.id, "current", "too late", []), false);
+    } finally {
+      await sessions.resetAllChannels();
+    }
+  });
+
   it("handshakes, streams, and keeps the same ACP session for a follow-up", async () => {
     const channel = new AcpChannel({
       command: { path: process.execPath, args: [fakeAcp] },

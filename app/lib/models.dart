@@ -233,19 +233,22 @@ class ChatMessage {
     this.outcome,
     this.taskCompleted = false,
     List<ChatImageAttachment> images = const [],
-  }) : images = List<ChatImageAttachment>.unmodifiable(images);
+    List<ChatMessage> steers = const [],
+  }) : images = List<ChatImageAttachment>.unmodifiable(images),
+       steers = List<ChatMessage>.of(steers);
 
   final String role;
   String content;
   String? engine;
   bool streaming;
-  /// `voice` for quick-voice turns; null for typed chat.
-  final String? via;
+  /// `voice` for spoken input; null for typed chat.
+  String? via;
   /// Identifies the user question and any error associated with that question.
   final String? turnId;
   ChatTurnOutcome? outcome;
   bool taskCompleted;
   final List<ChatImageAttachment> images;
+  final List<ChatMessage> steers;
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
     final rawTurn = json['turnId']?.toString().trim() ?? '';
@@ -260,6 +263,10 @@ class ChatMessage {
           .firstOrNull,
       taskCompleted: json['taskCompleted'] == true,
       images: chatImagesFromJson(json['images']),
+      steers: (json['steers'] as List? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(ChatMessage.fromJson)
+          .toList(),
     );
   }
 
@@ -272,6 +279,7 @@ class ChatMessage {
         if (outcome != null) 'outcome': outcome!.name,
         if (taskCompleted) 'taskCompleted': true,
         if (images.isNotEmpty) 'images': images.map((image) => image.toJson()).toList(),
+        if (steers.isNotEmpty) 'steers': steers.map((message) => message.toJson()).toList(),
       };
 }
 

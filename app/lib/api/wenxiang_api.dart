@@ -373,6 +373,27 @@ class WenxiangApi {
     _json(res, fallback: '提交选择失败');
   }
 
+  Future<void> steerChat({
+    required String sessionId,
+    required String turnId,
+    required String message,
+    List<ChatImageAttachment> images = const [],
+  }) async {
+    final res = await http
+        .post(
+          _uri('/v1/chat/steer'),
+          headers: _headers,
+          body: jsonEncode({
+            'sessionId': sessionId,
+            'turnId': turnId,
+            'message': message,
+            'images': images.map((image) => image.toJson()).toList(),
+          }),
+        )
+        .timeout(const Duration(seconds: 25));
+    _json(res, fallback: '引导未确认，请查看当前回答');
+  }
+
   Future<void> _postChatCancel(String sessionId, String? turnId) async {
     try {
       await http

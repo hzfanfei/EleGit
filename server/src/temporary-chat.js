@@ -106,6 +106,7 @@ export class TemporaryChat {
         }
         if (msg.method === "turn/completed") {
           const turn = msg.params.turn || {};
+          this.active.finished = true;
           if (turn.status === "completed") this.active.resolve();
           else this.active.reject(new Error(turn.error?.message || (turn.status === "interrupted" ? "已停止" : "回答失败")));
         }
@@ -191,10 +192,28 @@ export class TemporaryChat {
       });
       active.turnId = result?.turn?.id;
       if (active.cancelRequested && active.turnId) await this.interrupt();
+      if (this.canSteer) options.onSteerReady?.();
       await completed;
     } finally {
       if (this.active === active) this.active = null;
     }
+  }
+
+  get canSteer() {
+    return Boolean(this.active?.turnId && !this.active.finished && !this.active.cancelRequested);
+  }
+
+  async steer(text, images) {
+    const active = this.active;
+    if (!this.canSteer) return false;
+    text = await questionWithImageFiles(text, images, this.cwd);
+    if (this.active !== active || !this.canSteer) return false;
+    const input = [
+      ...(text ? [{ type: "text", text, text_elements: [] }] : []),
+      ...images.map((url) => ({ type: "image", url })),
+    ];
+    const result = await this.request("turn/steer", { threadId: this.threadId, expectedTurnId: active.turnId, input });
+    return result?.turnId === active.turnId;
   }
 
   async interrupt() {

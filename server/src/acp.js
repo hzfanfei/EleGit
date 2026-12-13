@@ -1233,6 +1233,7 @@ export class AcpChannel {
     this.readOnly = Boolean(readOnly);
     this.agentMode = false;
     this.availableModes = [];
+    this.supportsSteering = false;
     this.child = null;
     this.sessionId = "";
     this.nextId = 1;
@@ -1307,6 +1308,10 @@ export class AcpChannel {
         clientInfo: { name: "wenxiang", version: "0.1.0" },
       });
       const methods = init?.authMethods || [];
+      const [major, minor] = String(init?.agentInfo?.version || "").split(".").map(Number);
+      // Older adapters can start a new turn when steering arrives too late.
+      this.supportsSteering = this.command?.provider === "codex" &&
+        init?._meta?.steering?.supported === true && (major > 2 || (major === 2 && minor >= 5));
       if (methods.some((m) => (m.id || m.methodId) === "cursor_login")) {
         try {
           await this.request("authenticate", { methodId: "cursor_login" });
@@ -1381,19 +1386,19 @@ export class AcpChannel {
     }
   }
 
-  async prompt(text, { onDelta, onActivity, timeoutMs = acpPromptTimeoutMs(), images } = {}) {
+  async prompt(text, { onDelta, onActivity, onSteerReady, timeoutMs = acpPromptTimeoutMs(), images } = {}) {
     if (!this.alive) await this.start();
     this.prompting += 1;
     this._touch();
     try {
-      return await this._promptStream(text, { onDelta, onActivity, timeoutMs, images });
+      return await this._promptStream(text, { onDelta, onActivity, onSteerReady, timeoutMs, images });
     } finally {
       this.prompting = Math.max(0, this.prompting - 1);
       this._touch();
     }
   }
 
-  async _promptStream(text, { onDelta, onActivity, timeoutMs = acpPromptTimeoutMs(), images }) {
+  async _promptStream(text, { onDelta, onActivity, onSteerReady, timeoutMs = acpPromptTimeoutMs(), images }) {
     if (this._settling) await this._settling;
     this._toolLog = { items: [] };
     this.onDelta = (chunk) => {
@@ -1407,7 +1412,7 @@ export class AcpChannel {
       // Wait for session/prompt to finish. Do not cancel on short SSE idle: Claude Code
       // often goes silent for seconds while listing/reading files during code review.
       // Text or tool progress restarts this deadline; a quiet stretch still times out.
-      return await this.request(
+      const result = this.request(
         "session/prompt",
         {
           sessionId: this.sessionId,
@@ -1415,12 +1420,24 @@ export class AcpChannel {
         },
         timeoutMs,
       );
+      if (this.supportsSteering) onSteerReady?.();
+      return await result;
     } finally {
-    this.onDelta = null;
-    this.onActivity = null;
-    this._promptId = null;
-    this._stopActivityPulse();
+      this.onDelta = null;
+      this.onActivity = null;
+      this._promptId = null;
+      this._stopActivityPulse();
+    }
   }
+
+  async steer(question, images) {
+    if (!this.supportsSteering || this._promptId == null) return false;
+    const result = await this.request("_session/steering", {
+      sessionId: this.sessionId,
+      prompt: acpPromptBlocks(questionWithImages(question, images), images),
+      _meta: { steering: { idleBehavior: "promptRequired" } },
+    }, 15_000);
+    return result?.outcome === "injected";
   }
 
   interruptPrompt() {
@@ -2033,6 +2050,7 @@ export function createSessionStore({
     onDelta,
     onActivity,
     onInteraction,
+    onSteerReady,
     buildPrompt,
     agentMode = false,
     turnNote = "",
@@ -2131,10 +2149,17 @@ export function createSessionStore({
             partial: Boolean(partialBackfill),
           });
           await channel.applySessionMode();
-          await channel.prompt(text, { onDelta, onActivity, images: loaded });
+          await channel.prompt(text, {
+            onDelta, onActivity, images: loaded,
+            onSteerReady: onSteerReady && (() => {
+              entry.steerTurn = { turnId, channel, signal };
+              onSteerReady();
+            }),
+          });
           entry.primed = true;
           entry.announcedAgentMode = write;
         } finally {
+          entry.steerTurn = null;
           channel.onInteraction = null;
           channel.agentMode = false;
           if (write) await channel.applySessionMode().catch(() => {});
@@ -2149,6 +2174,12 @@ export function createSessionStore({
     } finally {
       releaseWorkspace();
     }
+  }
+
+  async function steer(sessionId, turnId, question, images) {
+    const active = channels.get(sessionId)?.steerTurn;
+    if (!active || active.turnId !== turnId || active.signal?.aborted) return false;
+    return active.channel.steer(question, images);
   }
 
   async function cancel(session) {
@@ -2215,6 +2246,7 @@ export function createSessionStore({
     close,
     resolveForChat,
     prompt,
+    steer,
     ackTurn,
     detachRelayChannels,
     cancel,

@@ -37,6 +37,7 @@ export function attachTemporaryRoutes(app, registry, { executable, defaultModel,
     else snapshot(res, conversation);
   });
   route("post", "/messages", (req, res, conversation) => { conversation.submit(req.body || {}); snapshot(res, conversation); });
+  route("post", "/steer", async (req, res, conversation) => { await conversation.steer(req.body || {}); res.json({ ok: true }); });
   route("patch", "/messages/:turnId", async (req, res, conversation) => { await conversation.edit(req.params.turnId, req.body || {}); snapshot(res, conversation); });
   route("delete", "/messages/:turnId", (req, res, conversation) => { conversation.remove(req.params.turnId); snapshot(res, conversation); });
   route("post", "/decision", (req, res, conversation) => { conversation.decide(req.body || {}); snapshot(res, conversation); });

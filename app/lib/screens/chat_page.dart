@@ -103,6 +103,7 @@ class _ChatPageState extends State<ChatPage> {
   ];
 
   final _input = TextEditingController();
+  final _editInput = TextEditingController();
   final _focus = FocusNode();
   final _scroll = ScrollController(keepScrollOffset: false);
   late final RunningSessions _running;
@@ -126,6 +127,8 @@ class _ChatPageState extends State<ChatPage> {
   String? _sessionId;
   bool _live = false;
   bool _busy = false;
+  bool _canSteer = false;
+  bool _steering = false;
   int? _processingUserIndex;
   bool _agentMode = false;
   Map<String, dynamic>? _codexUsage;
@@ -134,6 +137,9 @@ class _ChatPageState extends State<ChatPage> {
   ChatStreamEvent? _decision;
   ChatMessage? _appearingQuestion;
   ChatMessage? _editingMessage;
+  VoidCallback? _releaseQueueEdit;
+  bool _editFromVoice = false;
+  ChatMessage? _voiceEditTarget;
   final _sessionViews = <String, _SessionView>{};
   _SessionView get _sessionView =>
       _sessionViews.putIfAbsent(_sessionId ?? '', _SessionView.new);
@@ -449,12 +455,15 @@ class _ChatPageState extends State<ChatPage> {
     _jumpToLatest(force: true);
   }
 
-  Future<void> _beginHold(double globalY) async {
-    if (_sttBusy || _holding || _holdPending || !_voiceReady) return;
+  Future<void> _beginHold(double globalY, {ChatMessage? editing}) async {
+    if (_stt != null || !_voiceReady) return;
+    if (editing != null &&
+        (editing != _editingMessage || !_isQueuedUserMessage(editing))) return;
     setState(() {
+      _voiceEditTarget = editing;
       _holdPending = true;
       _holdStartY = globalY;
-      _holdHint = '松开发送，上滑取消';
+      _holdHint = editing == null ? '松开发送，上滑取消' : '松开识别，上滑取消';
     });
     final client = widget.sttClient ?? SocketSttClient(widget.api.sttUri());
     _stt = client;
@@ -495,7 +504,9 @@ class _ChatPageState extends State<ChatPage> {
     if (cancel == _holdCancel) return;
     setState(() {
       _holdCancel = cancel;
-      _holdHint = cancel ? '松开取消' : '松开发送，上滑取消';
+      _holdHint = cancel
+          ? '松开取消'
+          : _voiceEditTarget == null ? '松开发送，上滑取消' : '松开识别，上滑取消';
     });
   }
 
@@ -536,13 +547,18 @@ class _ChatPageState extends State<ChatPage> {
     if (!_sttBusy && _stt == null) return;
     HapticFeedback.selectionClick();
     _stt?.cancel();
-    _disposeStt();
     if (!mounted) return;
-    setState(() {
-      _sttBusy = false;
-      _holdLive = '';
-      _holdHint = '';
-    });
+    setState(_resetStt);
+  }
+
+  void _resetStt() {
+    _disposeStt();
+    _sttBusy = false;
+    _holding = false;
+    _holdPending = false;
+    _holdCancel = false;
+    _holdLive = '';
+    _holdHint = '';
   }
 
   void _onSttEvent(VoiceEvent event) {
@@ -562,16 +578,20 @@ class _ChatPageState extends State<ChatPage> {
     }
     if (event.type == 'done') {
       final text = event.text.trim();
-      _disposeStt();
-      setState(() {
-        _sttBusy = false;
-        _holdLive = '';
-        _holdHint = '';
-      });
+      final editTarget = _voiceEditTarget;
+      setState(_resetStt);
       if (text.isNotEmpty) {
         unawaited(_dismissVoiceHoldTip());
-        _composeFromVoice = true;
-        unawaited(_send(text));
+        if (editTarget == null) {
+          unawaited(_submitMessage(text, null, voice: true));
+        } else if (_editingMessage == editTarget &&
+            _isQueuedUserMessage(editTarget)) {
+          _editFromVoice = true;
+          _editInput.value = TextEditingValue(
+            text: text,
+            selection: TextSelection.collapsed(offset: text.length),
+          );
+        }
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(humanizeSttEvent(code: 'empty'))),
@@ -579,12 +599,7 @@ class _ChatPageState extends State<ChatPage> {
       }
     }
     if (event.type == 'cancelled') {
-      _disposeStt();
-      setState(() {
-        _sttBusy = false;
-        _holdLive = '';
-        _holdHint = '';
-      });
+      setState(_resetStt);
     }
   }
 
@@ -618,6 +633,7 @@ class _ChatPageState extends State<ChatPage> {
     _sttSub = null;
     _stt?.dispose();
     _stt = null;
+    _voiceEditTarget = null;
   }
 
   void _restoreLocal() {
@@ -770,7 +786,7 @@ class _ChatPageState extends State<ChatPage> {
     _sessionId = id;
     final next = _sessionView;
     _input.value = next.input;
-    _editingMessage = null;
+    _finishEdit();
     _appearingQuestion = null;
     _shownTurnId = null;
     _cancelStreamScrollFollow();
@@ -830,15 +846,39 @@ class _ChatPageState extends State<ChatPage> {
     if (_processingUserIndex == index) return;
     final queued = _isQueuedUserMessage(message);
     if (!queued && (_busy || _live)) return;
-    setState(() => _editingMessage = message);
+    if (_steering) return;
+    setState(() {
+      _finishEdit();
+      if (queued) {
+        _releaseQueueEdit = _execution?.pauseQueuedEdit(message);
+        if (_releaseQueueEdit == null) return;
+      }
+      _editingMessage = message;
+      _editInput.value = TextEditingValue(
+        text: message.content,
+        selection: TextSelection.collapsed(offset: message.content.length),
+      );
+    });
   }
 
   void _cancelEdit() {
     if (_editingMessage == null) return;
-    setState(() => _editingMessage = null);
+    setState(_finishEdit);
+  }
+
+  void _finishEdit() {
+    if (_voiceEditTarget != null) {
+      _stt?.cancel();
+      _resetStt();
+    }
+    _editingMessage = null;
+    _editFromVoice = false;
+    _releaseQueueEdit?.call();
+    _releaseQueueEdit = null;
   }
 
   Future<void> _commitEdit(ChatMessage message, String text) async {
+    if (_editingMessage != message || _voiceEditTarget == message) return;
     final index = _messages.indexOf(message);
     final next = text.trim();
     if (index < 0 || _sessionPending || _readingImages || _uploadingImages) {
@@ -850,13 +890,14 @@ class _ChatPageState extends State<ChatPage> {
     if (queued) {
       setState(() {
         message.content = next;
-        _editingMessage = null;
+        if (_editFromVoice) message.via = 'voice';
+        _finishEdit();
       });
       await _persist();
       return;
     }
     if (_busy || _live) {
-      if (mounted) setState(() => _editingMessage = null);
+      if (mounted) setState(_finishEdit);
       return;
     }
     final prefix = List<ChatMessage>.from(_messages.take(index));
@@ -873,7 +914,7 @@ class _ChatPageState extends State<ChatPage> {
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _editingMessage = null;
+        _finishEdit();
         _messages
           ..clear()
           ..addAll(prefix);
@@ -892,18 +933,16 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _removeQueuedTurn(ChatMessage message) async {
-    if (!_isQueuedUserMessage(message)) return;
+    if (_steering || !_isQueuedUserMessage(message)) return;
     HapticFeedback.selectionClick();
     setState(() {
       _messages.remove(message);
       _execution?.queued.remove(message);
       _processingUserIndex = _execution?.userIndex;
-      if (_editingMessage == message) _editingMessage = null;
+      if (_editingMessage == message) _finishEdit();
     });
     await _persist();
   }
-
-  bool _composeFromVoice = false;
 
   void _rememberInputMode(bool voice) {
     _voiceInputMode = voice;
@@ -1008,11 +1047,67 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _send(
-      [String? preset, List<ChatImageAttachment>? reuseImages]) async {
-    if (_sessionPending || _readingImages || _uploadingImages) return;
+      [String? preset, List<ChatImageAttachment>? reuseImages]) =>
+      _submitMessage(preset, reuseImages);
+
+  Future<List<ChatImageAttachment>> _uploadDrafts(List<_DraftImage> drafts) async {
+    final uploaded = <ChatImageAttachment>[];
+    for (final draft in drafts) {
+      uploaded.add(await widget.api.uploadChatImage(
+        bytes: draft.bytes,
+        mimeType: draft.mimeType,
+      ));
+    }
+    return uploaded;
+  }
+
+  Future<void> _steerDraft() async {
+    final task = _execution;
+    final question = task?.current;
+    final view = _sessionView;
+    final draft = _input.text;
+    final text = draft.trim();
+    final drafts = List<_DraftImage>.of(view.images);
+    if (task == null || question == null || !task.canSteer || view.steeringDraft ||
+        _sessionPending || _readingImages || _uploadingImages ||
+        (text.isEmpty && drafts.isEmpty)) return;
+    setState(() => view.steeringDraft = true);
+    try {
+      final images = await _uploadDrafts(drafts);
+      await task.steer(question, ChatMessage(role: 'user', content: text, images: images));
+      if (!mounted) return;
+      setState(() {
+        view.images.removeWhere(drafts.contains);
+        if (identical(_sessionView, view)) {
+          if (_input.text == draft) _input.clear();
+        } else if (view.input.text == draft) {
+          view.input = TextEditingValue.empty;
+        }
+      });
+    } catch (error) {
+      if (mounted && identical(_sessionView, view)) _snack(humanizeError(error));
+    } finally {
+      if (mounted) setState(() => view.steeringDraft = false);
+    }
+  }
+
+  Future<void> _steerQueued(ChatMessage message) async {
+    final task = _execution;
+    final question = task?.current;
+    if (task == null || question == null || !task.canSteer ||
+        !_isQueuedUserMessage(message) || message == _editingMessage) return;
+    try {
+      await task.steer(question, message);
+    } catch (error) {
+      if (mounted && _execution == task) _snack(humanizeError(error));
+    }
+  }
+
+  Future<void> _submitMessage(String? preset, List<ChatImageAttachment>? reuseImages,
+      {bool voice = false}) async {
+    if (_sessionPending || _readingImages || _uploadingImages ||
+        _sessionView.steeringDraft || _voiceEditTarget != null) return;
     final text = (preset ?? _input.text).trim();
-    final voice = _composeFromVoice;
-    _composeFromVoice = false;
     final usingDrafts = reuseImages == null;
     final draftCount = usingDrafts ? _draftImages.length : reuseImages.length;
     if (text.isEmpty && draftCount == 0) return;
@@ -1026,7 +1121,7 @@ class _ChatPageState extends State<ChatPage> {
     final targetView = _sessionView;
     final drafts = List<_DraftImage>.from(targetView.images);
     HapticFeedback.selectionClick();
-    _editingMessage = null;
+    _finishEdit();
     if (usingDrafts) {
       _input.clear();
       targetView.images.clear();
@@ -1040,14 +1135,7 @@ class _ChatPageState extends State<ChatPage> {
     } else {
       setState(() => targetView.uploadingImages = true);
       try {
-        final uploaded = <ChatImageAttachment>[];
-        for (final draft in drafts) {
-          uploaded.add(await widget.api.uploadChatImage(
-            bytes: draft.bytes,
-            mimeType: draft.mimeType,
-          ));
-        }
-        images = uploaded;
+        images = await _uploadDrafts(drafts);
       } catch (err) {
         if (mounted) {
           setState(() {
@@ -1195,6 +1283,8 @@ class _ChatPageState extends State<ChatPage> {
     final queueCount = _queuedCount;
     final userIndex = task?.userIndex;
     final decision = task?.decision;
+    final canSteer = task?.canSteer ?? false;
+    final steering = task?.steering ?? false;
     if (!force &&
         !sessionChanged &&
         !executionChanged &&
@@ -1203,6 +1293,8 @@ class _ChatPageState extends State<ChatPage> {
         messageCount == _shownMessageCount &&
         queueCount == _shownQueueCount &&
         userIndex == _processingUserIndex &&
+        canSteer == _canSteer &&
+        steering == _steering &&
         decision == _decision) {
       return;
     }
@@ -1213,6 +1305,11 @@ class _ChatPageState extends State<ChatPage> {
       _shownQueueCount = queueCount;
       _processingUserIndex = userIndex;
       _decision = decision;
+      _canSteer = canSteer;
+      _steering = steering;
+      if (_releaseQueueEdit != null && !_isQueuedUserMessage(_editingMessage!)) {
+        _finishEdit();
+      }
     });
     if (force || sessionChanged || busy != wasBusy) {
       _sessionSheetChanges.value++;
@@ -1389,12 +1486,14 @@ class _ChatPageState extends State<ChatPage> {
     widget.api.linkEpoch.removeListener(_onLinkChanged);
     chatBackfillTick.removeListener(_onChatBackfill);
     _running.removeListener(_syncExecution);
+    _finishEdit();
     _shownExecution?.replyText.removeListener(_syncReplyText);
     _quickVoice.dispose();
     _disposeStt();
     _micSub?.cancel();
     _media?.dispose();
     _input.dispose();
+    _editInput.dispose();
     _sessionSheetChanges.dispose();
     _focus.dispose();
     _scroll.removeListener(_onScrollPosition);
@@ -1505,24 +1604,47 @@ class _ChatPageState extends State<ChatPage> {
             retryQuestion = message;
           }
           final retry = retryQuestion;
+          final editing = _editingMessage == message;
+          final recordingEdit = _voiceEditTarget == message;
           return _FinishedTurn(
             key: ObjectKey(message),
             api: widget.api,
             appear: identical(_appearingQuestion, message),
             message: message,
             queued: queued,
-            editing: _editingMessage == message,
+            editController: editing ? _editInput : null,
+            editVoiceBusy: recordingEdit,
+            editVoice: editing && queued && _voiceReady
+                ? WxHoldToSpeakPad(
+                    key: const Key('wx-queue-voice-edit'),
+                    enabled: _stt == null || recordingEdit,
+                    holding: recordingEdit && (_holding || _holdPending),
+                    holdCancel: recordingEdit && _holdCancel,
+                    sttBusy: recordingEdit && _sttBusy,
+                    hint: recordingEdit
+                        ? (_sttBusy && _holdLive.isNotEmpty ? _holdLive : _holdHint)
+                        : '按住说话，替换文字',
+                    onHoldStart: (y) => _beginHold(y, editing: message),
+                    onHoldMove: _moveHold,
+                    onHoldEnd: _endHold,
+                    onCancelRecognize: _cancelSttRecognition,
+                  )
+                : null,
             onEdit: message.role == 'user' &&
                     _processingUserIndex != at &&
                     !_sessionPending &&
                     !_readingImages &&
                     !_uploadingImages &&
+                    !_steering &&
                     (queued || !_busy)
                 ? () => _beginEdit(message)
                 : null,
             onCancelEdit: _cancelEdit,
             onSubmitEdit: (text) => _commitEdit(message, text),
-            onRemoveQueue: queued ? () => _removeQueuedTurn(message) : null,
+            onRemoveQueue: queued && !_steering ? () => _removeQueuedTurn(message) : null,
+            onSteerQueue: queued && _canSteer && !_sessionView.steeringDraft
+                ? () => _steerQueued(message)
+                : null,
             onRetry: retry != null &&
                     !_busy &&
                     !_sessionPending &&
@@ -1661,13 +1783,15 @@ class _ChatPageState extends State<ChatPage> {
             controller: _input,
             focus: _focus,
             busy: _busy,
+            blocked: _sessionView.steeringDraft || _voiceEditTarget != null,
+            steering: _steering || _sessionView.steeringDraft,
             queueCount: _queuedCount,
             preparing: _sessionPending,
             voiceReady: _voiceReady,
             voiceInputMode: _voiceInputMode,
-            holding: _holding || _holdPending,
+            holding: _voiceEditTarget == null && (_holding || _holdPending),
             holdCancel: _holdCancel,
-            sttBusy: _sttBusy,
+            sttBusy: _voiceEditTarget == null && _sttBusy,
             holdLive: _holdLive,
             holdHint: _holdHint,
             voiceHoldTipVisible: _voiceHoldTipVisible,
@@ -1678,6 +1802,7 @@ class _ChatPageState extends State<ChatPage> {
             onHoldEnd: _endHold,
             onCancelRecognize: _cancelSttRecognition,
             onSend: _send,
+            onSteer: _canSteer ? _steerDraft : null,
             onStop: _stop,
             draftBytes: [for (final draft in _draftImages) draft.bytes],
             imageWait: _uploadingImages
@@ -1847,113 +1972,104 @@ class _SuggestRow extends StatelessWidget {
 Widget? _queuedTurnActions({
   required VoidCallback? onEdit,
   required VoidCallback? onRemove,
+  required VoidCallback? onSteer,
 }) {
-  final edit = onEdit == null
-      ? null
-      : IconButton(
-          key: const Key('wx-queue-edit'),
-          tooltip: '编辑',
-          visualDensity: VisualDensity.compact,
-          onPressed: onEdit,
-          icon: const Icon(Icons.edit_outlined, size: 18),
-        );
-  final remove = onRemove == null
-      ? null
-      : IconButton(
-          key: const Key('wx-queue-remove'),
-          tooltip: '移出队列',
-          visualDensity: VisualDensity.compact,
-          onPressed: onRemove,
-          icon: const Icon(Icons.close, size: 18, color: Wx.muted),
-        );
-  if (edit == null) return remove;
-  if (remove == null) return edit;
-  return Row(mainAxisSize: MainAxisSize.min, children: [edit, remove]);
+  final actions = [
+    if (onSteer != null)
+      TextButton(
+        key: const Key('wx-queue-steer'),
+        onPressed: onSteer,
+        child: const Text('引导'),
+      ),
+    if (onEdit != null)
+      IconButton(
+        key: const Key('wx-queue-edit'),
+        tooltip: '编辑',
+        visualDensity: VisualDensity.compact,
+        onPressed: onEdit,
+        icon: const Icon(Icons.edit_outlined, size: 18),
+      ),
+    if (onRemove != null)
+      IconButton(
+        key: const Key('wx-queue-remove'),
+        tooltip: '移出队列',
+        visualDensity: VisualDensity.compact,
+        onPressed: onRemove,
+        icon: const Icon(Icons.close, size: 18, color: Wx.muted),
+      ),
+  ];
+  return actions.isEmpty ? null : Row(mainAxisSize: MainAxisSize.min, children: actions);
 }
 
-class _EditableUserTurn extends StatefulWidget {
+class _EditableUserTurn extends StatelessWidget {
   const _EditableUserTurn({
     required this.message,
     required this.api,
     this.queued = false,
-    required this.editing,
+    this.editController,
+    this.editVoice,
+    this.editVoiceBusy = false,
     this.status,
     this.onEdit,
     this.onCancel,
     this.onSubmit,
     this.onRemoveQueue,
+    this.onSteerQueue,
   });
 
   final ChatMessage message;
   final WenxiangApi api;
   final bool queued;
-  final bool editing;
+  final TextEditingController? editController;
+  final Widget? editVoice;
+  final bool editVoiceBusy;
   final Widget? status;
   final VoidCallback? onEdit;
   final VoidCallback? onCancel;
   final Future<void> Function(String text)? onSubmit;
   final VoidCallback? onRemoveQueue;
-
-  @override
-  State<_EditableUserTurn> createState() => _EditableUserTurnState();
-}
-
-class _EditableUserTurnState extends State<_EditableUserTurn> {
-  late final TextEditingController _edit = TextEditingController(text: widget.message.content);
-
-  @override
-  void didUpdateWidget(covariant _EditableUserTurn oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.editing && !oldWidget.editing) {
-      _edit.text = widget.message.content;
-      _edit.selection = TextSelection.fromPosition(TextPosition(offset: _edit.text.length));
-    }
-  }
-
-  @override
-  void dispose() {
-    _edit.dispose();
-    super.dispose();
-  }
+  final VoidCallback? onSteerQueue;
 
   @override
   Widget build(BuildContext context) {
+    final edit = editController;
     return _VoiceTurn(
       voice: '你问',
       voiceColor: Wx.muted,
       railColor: Wx.hairline,
       railWidth: 2,
       bottom: 20,
-      footer: widget.status,
-      trailing: widget.editing
+      footer: status,
+      trailing: edit != null
           ? null
-          : widget.queued
+          : queued
               ? _queuedTurnActions(
-                  onEdit: widget.onEdit,
-                  onRemove: widget.onRemoveQueue,
+                  onEdit: onEdit,
+                  onRemove: onRemoveQueue,
+                  onSteer: onSteerQueue,
                 )
-              : widget.onEdit == null
+              : onEdit == null
                   ? null
                   : IconButton(
                       tooltip: '编辑',
                       visualDensity: VisualDensity.compact,
-                      onPressed: widget.onEdit,
+                      onPressed: onEdit,
                       icon: const Icon(Icons.edit_outlined, size: 18),
                     ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (widget.message.images.isNotEmpty) ...[
-            ChatImageStrip(images: widget.message.images, api: widget.api),
+          if (message.images.isNotEmpty) ...[
+            ChatImageStrip(images: message.images, api: api),
             const SizedBox(height: 8),
           ],
-          if (widget.editing)
+          if (edit != null)
             Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 TextField(
                   key: const Key('wx-edit-field'),
-                  controller: _edit,
+                  controller: edit,
                   minLines: 1,
                   maxLines: 8,
                   autofocus: true,
@@ -1963,28 +2079,38 @@ class _EditableUserTurnState extends State<_EditableUserTurn> {
                     fillColor: Wx.surface,
                   ),
                 ),
+                if (editVoice != null) ...[
+                  const SizedBox(height: 8),
+                  editVoice!,
+                ],
                 const SizedBox(height: 8),
                 Row(
                   children: [
-                    TextButton(onPressed: widget.onCancel, child: const Text('取消')),
+                    TextButton(onPressed: onCancel, child: const Text('取消')),
                     const Spacer(),
                     FilledButton(
-                      key: Key(widget.queued ? 'wx-queue-edit-save' : 'wx-edit-send'),
-                      onPressed: () => widget.onSubmit?.call(_edit.text),
-                      child: Text(widget.queued ? '保存' : '发送'),
+                      key: Key(queued ? 'wx-queue-edit-save' : 'wx-edit-send'),
+                      onPressed: editVoiceBusy ? null : () => onSubmit?.call(edit.text),
+                      child: Text(queued ? '保存' : '发送'),
                     ),
                   ],
                 ),
               ],
             )
-          else if (widget.message.content.trim().isNotEmpty)
+          else if (message.content.trim().isNotEmpty)
             SelectableText(
-              widget.message.content,
+              message.content,
               style: Theme.of(context).textTheme.bodyLarge?.copyWith(
                     color: Wx.text,
                     height: 1.5,
                   ),
             ),
+          for (final steer in message.steers) ...[
+            const SizedBox(height: 12),
+            Text('已引导', style: Theme.of(context).textTheme.labelSmall?.copyWith(color: Wx.muted)),
+            if (steer.content.isNotEmpty) SelectableText(steer.content),
+            if (steer.images.isNotEmpty) ChatImageStrip(images: steer.images, api: api),
+          ],
         ],
       ),
     );
@@ -2073,11 +2199,14 @@ class _FinishedTurn extends StatelessWidget {
     required this.message,
     this.appear = false,
     this.queued = false,
-    this.editing = false,
+    this.editController,
+    this.editVoice,
+    this.editVoiceBusy = false,
     this.onEdit,
     this.onCancelEdit,
     this.onSubmitEdit,
     this.onRemoveQueue,
+    this.onSteerQueue,
     this.onRetry,
     this.checkingResult = false,
     this.onCheckResult,
@@ -2086,11 +2215,14 @@ class _FinishedTurn extends StatelessWidget {
   final ChatMessage message;
   final bool appear;
   final bool queued;
-  final bool editing;
+  final TextEditingController? editController;
+  final Widget? editVoice;
+  final bool editVoiceBusy;
   final VoidCallback? onEdit;
   final VoidCallback? onCancelEdit;
   final Future<void> Function(String text)? onSubmitEdit;
   final VoidCallback? onRemoveQueue;
+  final VoidCallback? onSteerQueue;
   final VoidCallback? onRetry;
   final bool checkingResult;
   final VoidCallback? onCheckResult;
@@ -2128,12 +2260,15 @@ class _FinishedTurn extends StatelessWidget {
         message: message,
         api: api,
         queued: queued,
-        editing: editing,
+        editController: editController,
+        editVoice: editVoice,
+        editVoiceBusy: editVoiceBusy,
         status: _userStatus(context),
         onEdit: onEdit,
         onCancel: onCancelEdit,
         onSubmit: onSubmitEdit,
         onRemoveQueue: onRemoveQueue,
+        onSteerQueue: onSteerQueue,
       );
       if (!appear) return turn;
       return WxAppear(child: turn);
@@ -2782,6 +2917,8 @@ class _Composer extends StatelessWidget {
     required this.controller,
     required this.focus,
     required this.busy,
+    required this.blocked,
+    required this.steering,
     this.queueCount = 0,
     this.preparing = false,
     required this.voiceReady,
@@ -2799,6 +2936,7 @@ class _Composer extends StatelessWidget {
     required this.onHoldEnd,
     required this.onCancelRecognize,
     required this.onSend,
+    required this.onSteer,
     required this.onStop,
     required this.draftBytes,
     required this.imageWait,
@@ -2809,6 +2947,8 @@ class _Composer extends StatelessWidget {
   final TextEditingController controller;
   final FocusNode focus;
   final bool busy;
+  final bool blocked;
+  final bool steering;
   final int queueCount;
   final bool preparing;
   final bool voiceReady;
@@ -2826,6 +2966,7 @@ class _Composer extends StatelessWidget {
   final Future<void> Function() onHoldEnd;
   final VoidCallback onCancelRecognize;
   final Future<void> Function() onSend;
+  final Future<void> Function()? onSteer;
   final VoidCallback onStop;
   final List<Uint8List> draftBytes;
   final String? imageWait;
@@ -2833,16 +2974,16 @@ class _Composer extends StatelessWidget {
   final ValueChanged<int> onRemoveDraft;
 
   bool _canSend(String draft) {
-    if (preparing || imageWait != null) return false;
+    if (preparing || blocked || holding || sttBusy || imageWait != null) return false;
     if (voiceInputMode) return draftBytes.isNotEmpty;
     return draft.trim().isNotEmpty || draftBytes.isNotEmpty;
   }
 
   @override
   Widget build(BuildContext context) {
-    final voiceToggleLocked = preparing || sttBusy;
+    final voiceToggleLocked = preparing || blocked || holding || sttBusy;
     final showKeyboard = !voiceInputMode;
-    final padEnabled = voiceReady && !preparing;
+    final padEnabled = voiceReady && !preparing && !blocked;
     return ColoredBox(
       color: Wx.bg,
       child: SafeArea(
@@ -2884,7 +3025,7 @@ class _Composer extends StatelessWidget {
                             ? '最多 4 张'
                             : '上传图片'),
                     onPressed:
-                        preparing || imageWait != null || holding || sttBusy
+                        preparing || blocked || imageWait != null || holding || sttBusy
                             ? null
                             : () => onPickImages(),
                     icon: const Icon(Icons.image_outlined),
@@ -2905,7 +3046,7 @@ class _Composer extends StatelessWidget {
                             maxLines: 6,
                             textInputAction: TextInputAction.send,
                             onSubmitted: (_) {
-                              if (!preparing) onSend();
+                              if (_canSend(controller.text)) onSend();
                             },
                             enabled: !preparing,
                             decoration: InputDecoration(
@@ -2981,7 +3122,9 @@ class _Composer extends StatelessWidget {
                         children: [
                           Expanded(
                             child: Text(
-                              queueCount > 0
+                              steering
+                                  ? '正在引导…'
+                                  : queueCount > 0
                                   ? '还有 $queueCount 条排队，答完自动问'
                                   : voiceInputMode
                                       ? '按住说下一条，答完自动问'
@@ -2999,6 +3142,12 @@ class _Composer extends StatelessWidget {
                             icon: const Icon(Icons.stop_circle_outlined, size: 26, color: Wx.text),
                           ),
                           const SizedBox(width: 4),
+                          if (onSteer != null || steering)
+                            TextButton(
+                              key: const Key('wx-chat-steer'),
+                              onPressed: _canSend(draft) ? onSteer : null,
+                              child: const Text('引导'),
+                            ),
                           FilledButton.icon(
                             key: const Key('wx-chat-send'),
                             onPressed: _canSend(draft) ? onSend : null,
@@ -3079,6 +3228,7 @@ class _NewMessagesPill extends StatelessWidget {
 }
 
 class _SessionView {
+  bool steeringDraft = false;
   TextEditingValue input = TextEditingValue.empty;
   final images = <_DraftImage>[];
   double offset = 0;

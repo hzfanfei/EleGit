@@ -41,11 +41,23 @@ rl.on("line", (line) => {
   if (msg.method === "initialize") {
     reply({
       protocolVersion: 1,
+      ...(process.env.FAKE_ACP_STEERING ? {
+        agentInfo: { version: process.env.FAKE_ACP_STEERING },
+        _meta: { steering: { supported: true } },
+      } : {}),
       authMethods: [{ id: "cursor_login" }],
       agentCapabilities: {
         sessionCapabilities: { modes: { availableModes: [{ id: "ask" }] } },
       },
     });
+    return;
+  }
+  if (msg.method === "_session/steering") {
+    if (msg.params.sessionId !== sessionId || msg.params._meta?.steering?.idleBehavior !== "promptRequired") {
+      write({ jsonrpc: "2.0", id: msg.id, error: { message: "unsafe steering request" } });
+    } else {
+      reply({ outcome: msg.params.prompt[0]?.text === "idle" ? "promptRequired" : "injected" });
+    }
     return;
   }
   if (

@@ -239,6 +239,7 @@ app.use(cors(corsOptions));
 app.options("*", cors(corsOptions));
 app.use("/v1/temporary-chats/:id/turn", express.json({ limit: "23mb" }));
 app.use("/v1/temporary-chats/:id/messages", express.json({ limit: "23mb" }));
+app.use("/v1/temporary-chats/:id/steer", express.json({ limit: "23mb" }));
 app.use(express.json({ limit: "1mb" }));
 
 function sendError(res, err) {
@@ -1550,6 +1551,25 @@ app.post("/v1/chat/cancel", async (req, res) => {
     bookSessions.cancelById(sessionId).catch(() => {}),
   ]));
   res.json({ ok: true, cancelled });
+});
+
+app.post("/v1/chat/steer", async (req, res) => {
+  try {
+    const sessionId = String(req.body?.sessionId || "").trim();
+    const turnId = cleanTurnId(req.body?.turnId);
+    const message = String(req.body?.message || "").trim();
+    const images = sanitizeImageRefs(req.body?.images);
+    if (!sessionId || !turnId || (!message && !images.length) || message.length > 100_000) {
+      return res.status(400).json({ error: "请输入引导内容" });
+    }
+    const loaded = await loadChatImages(images);
+    if (loaded.length !== images.length) {
+      return res.status(400).json({ error: "部分附图不可用，请重新上传" });
+    }
+    const injected = await sessions.steer(sessionId, turnId, message, loaded);
+    if (!injected) return res.status(409).json({ error: "这一轮已结束或暂时无法引导" });
+    res.json({ ok: true });
+  } catch (err) { sendError(res, err); }
 });
 
 app.post("/v1/chat/interact", (req, res) => {

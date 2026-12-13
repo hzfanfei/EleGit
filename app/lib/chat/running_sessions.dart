@@ -186,11 +186,55 @@ class SessionExecution {
   Completer<void>? _pollWait;
   StreamSubscription<ChatStreamEvent>? _subscription;
   Completer<void>? _streamDone;
+  Completer<void>? _steering;
+  ({ChatMessage message, Completer<void> done})? _queueEdit;
+  bool _steerReady = false;
 
   List<ChatMessage> get messages =>
       repo.transcripts.putIfAbsent(sessionId, () => []);
   String get title => current?.content ?? '会话';
   int? get userIndex => current == null ? null : messages.indexOf(current!);
+  bool get steering => _steering != null;
+  bool get canSteer => _steerReady && !steering && !stopped &&
+      !holding && decision == null && current?.turnId != null;
+
+  Future<void> steer(ChatMessage question, ChatMessage instruction) async {
+    if (!canSteer || current != question) {
+      throw ApiException('这一轮已结束或暂时无法引导');
+    }
+    final done = _steering = Completer<void>();
+    pool.changed();
+    try {
+      await pool.api.steerChat(
+        sessionId: sessionId,
+        turnId: question.turnId!,
+        message: instruction.content,
+        images: instruction.images,
+      );
+      queued.remove(instruction);
+      repo.transcripts[sessionId]?.remove(instruction);
+      instruction.outcome = null;
+      question.steers.add(instruction);
+      pool.changed();
+      await repo.persist();
+    } finally {
+      _steering = null;
+      done.complete();
+      pool.changed();
+    }
+  }
+
+  VoidCallback? pauseQueuedEdit(ChatMessage message) {
+    if (_queueEdit != null || !queued.contains(message)) return null;
+    final edit = (message: message, done: Completer<void>());
+    _queueEdit = edit;
+    return () {
+      if (_queueEdit != edit) return;
+      _queueEdit = null;
+      edit.done.complete();
+    };
+  }
+
   void enqueue(ChatMessage message) {
     queued.add(message);
     if (!busy) _start();
@@ -206,6 +250,8 @@ class SessionExecution {
   void stop() {
     if (!busy || stopped) return;
     stopped = true;
+    _queueEdit?.done.complete();
+    _queueEdit = null;
     _holdTimeout?.cancel();
     for (final question in queued) {
       question.outcome = ChatTurnOutcome.queueCancelled;
@@ -239,6 +285,13 @@ class SessionExecution {
       while (queued.isNotEmpty &&
           !stopped &&
           !repo._removedIds.contains(sessionId)) {
+        final edit = _queueEdit;
+        final waiting = _steering ?? (edit?.message == queued.first ? edit?.done : null);
+        if (waiting != null) {
+          pool.changed();
+          await waiting.future;
+          continue;
+        }
         final question = queued.removeAt(0);
         current = question;
         if (question.turnId != null) repo._streamingTurns.add(question.turnId!);
@@ -249,6 +302,7 @@ class SessionExecution {
         holding = false;
         pollOk = true;
         decision = null;
+        _steerReady = false;
         engine = null;
         pool.changed();
         Object? failure;
@@ -257,6 +311,8 @@ class SessionExecution {
         } catch (error) {
           if (!stopped) failure = error;
         }
+        _steerReady = false;
+        await _steering?.future;
         if (repo._removedIds.contains(sessionId)) break;
         final answer = parseTaskCompletion(text);
         final at = messages.indexOf(question);
@@ -319,7 +375,8 @@ class SessionExecution {
       repo: repo.repo.name,
       message: current!.content.trim().isEmpty ? '请看附图。' : current!.content,
       history: messages.take(at + 1).where((m) =>
-          m.role != 'error' && m.outcome != ChatTurnOutcome.queueCancelled).toList(),
+          m.role != 'error' && m.outcome != ChatTurnOutcome.queueCancelled)
+          .expand((message) => [message, ...message.steers]).toList(),
       sessionId: sessionId,
       agentMode: agentMode,
       turnId: current!.turnId,
@@ -339,10 +396,15 @@ class SessionExecution {
       final previousEngine = engine;
       if (event.engine != null) engine = event.engine;
       switch (event.type) {
+        case 'steerReady':
+          _steerReady = true;
+        case 'steerClosed':
+          _steerReady = false;
         case 'delta':
           _replyText.value += event.text;
           if (!sessionChanged && engine == previousEngine) return;
         case 'done':
+          _steerReady = false;
           if (event.text.isNotEmpty) _replaceReplyText(event.text);
           finished = true;
           activity = '';
@@ -360,6 +422,7 @@ class SessionExecution {
         case 'plan':
           decision = event;
         case 'error':
+          _steerReady = false;
           failure = ApiException(event.error ?? '问答失败');
       }
       pool.changed();
@@ -370,6 +433,7 @@ class SessionExecution {
     await done.future;
     _subscription = null;
     _streamDone = null;
+    _steerReady = false;
     if (stopped) return;
     final cause = failure is AcceptedChatDrop
         ? (failure as AcceptedChatDrop).cause

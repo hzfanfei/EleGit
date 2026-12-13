@@ -14,20 +14,27 @@ import 'package:wenxiang/persist/app_memory.dart';
 import 'package:wenxiang/screens/chat_page.dart';
 import 'package:wenxiang/screens/shell_page.dart';
 import 'package:wenxiang/screens/running_sessions_page.dart';
+import 'package:wenxiang/api/wenxiang_api.dart';
 import 'package:wenxiang/copy/running_status.dart';
 import 'package:wenxiang/theme.dart';
 import 'package:wenxiang/voice/repo_quick_voice_session.dart';
 import 'package:wenxiang/voice/voice_media.dart';
+import 'package:wenxiang/voice/voice_client.dart';
+import 'package:wenxiang/voice/voice_stt_client.dart';
 import 'package:wenxiang/widgets/book_quick_voice_fab.dart';
 
 import 'support/fake_api.dart';
 
 class ControlledApi extends FakeWenxiangApi {
+  ControlledApi({super.voiceReady});
+
   final streams = <String, StreamController<ChatStreamEvent>>{};
   final histories = <String, List<ChatMessage>>{};
   final attachments = <String, List<ChatImageAttachment>>{};
   final cancelled = <String>[];
   final cancelledTurns = <String?>[];
+  final steers = <({String turnId, String message})>[];
+  Future<void> Function()? steerResult;
 
   @override
   Stream<ChatStreamEvent> chatStream({
@@ -48,6 +55,17 @@ class ControlledApi extends FakeWenxiangApi {
   }
 
   @override
+  Future<void> steerChat({
+    required String sessionId,
+    required String turnId,
+    required String message,
+    List<ChatImageAttachment> images = const [],
+  }) async {
+    steers.add((turnId: turnId, message: message));
+    await steerResult?.call();
+  }
+
+  @override
   void cancelChat({String? sessionId, String? turnId}) {
     cancelled.add(sessionId!);
     cancelledTurns.add(turnId);
@@ -58,6 +76,23 @@ class ControlledApi extends FakeWenxiangApi {
         .add(ChatStreamEvent(type: 'done', text: answer, engine: 'acp'));
     unawaited(streams[id]!.close());
   }
+}
+
+class _EditSttClient implements VoiceSttClient {
+  final events = StreamController<VoiceEvent>();
+
+  @override
+  Stream<VoiceEvent> connect() => events.stream;
+  @override
+  void start() {}
+  @override
+  void sendPcm(Uint8List pcm) {}
+  @override
+  void stop() {}
+  @override
+  void cancel() {}
+  @override
+  void dispose() => unawaited(events.close());
 }
 
 class UploadApi extends ControlledApi {
@@ -154,6 +189,111 @@ Future<void> openRunning(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('steering sends a draft and a queued message into the active turn',
+      (tester) async {
+    final api = ControlledApi();
+    await tester.pumpWidget(MaterialApp(
+      theme: wenxiangTheme(),
+      home: ChatPage(api: api, repo: sampleRepo(), onBack: () {}),
+    ));
+    await ready(tester);
+    final input = find.byKey(const Key('wx-chat-input'));
+    final send = find.byKey(const Key('wx-chat-send'));
+    await tester.enterText(input, '当前任务');
+    await tester.pump();
+    await tester.tap(send);
+    await ready(tester);
+    final id = api.streams.keys.single;
+    final current = api.histories[id]!.single;
+    api.streams[id]!.add(ChatStreamEvent(type: 'steerReady'));
+    await ready(tester);
+
+    await tester.enterText(input, '从输入框引导');
+    await ready(tester);
+    await tester.tap(find.byKey(const Key('wx-chat-steer')));
+    await ready(tester);
+    expect(tester.widget<TextField>(input).controller!.text, isEmpty);
+
+    await tester.enterText(input, '从队列引导');
+    await tester.pump();
+    await tester.tap(send);
+    await ready(tester);
+    final steer = find.byKey(const Key('wx-queue-steer'));
+    api.steerResult = () async => throw ApiException('这一轮暂时无法引导');
+    await tester.tap(steer);
+    await ready(tester);
+    expect(find.text('排队中'), findsOneWidget);
+    expect(current.steers.map((message) => message.content), ['从输入框引导']);
+
+    api.steerResult = null;
+    await tester.tap(steer);
+    await ready(tester);
+    expect(api.steers, [
+      (turnId: current.turnId!, message: '从输入框引导'),
+      (turnId: current.turnId!, message: '从队列引导'),
+      (turnId: current.turnId!, message: '从队列引导'),
+    ]);
+    expect(current.steers.map((message) => message.content), ['从输入框引导', '从队列引导']);
+    expect(find.text('排队中'), findsNothing);
+
+    final stream = api.streams[id];
+    api.finish(id, '收到引导');
+    await ready(tester);
+    expect(api.streams[id], same(stream));
+    expect(find.text('已引导'), findsNWidgets(2));
+  });
+
+  testWidgets('voice replaces queued text and keeps it waiting until saved',
+      (tester) async {
+    final api = ControlledApi(voiceReady: true);
+    final stt = _EditSttClient();
+    await tester.pumpWidget(MaterialApp(
+      theme: wenxiangTheme(),
+      home: ChatPage(api: api, repo: sampleRepo(), onBack: () {},
+          voiceMedia: FakeVoiceMedia(), sttClient: stt),
+    ));
+    await ready(tester);
+    final input = find.byKey(const Key('wx-chat-input'));
+    final send = find.byKey(const Key('wx-chat-send'));
+    await tester.enterText(input, '当前任务');
+    await tester.pump();
+    await tester.tap(send);
+    await ready(tester);
+    final id = api.streams.keys.single;
+    final stream = api.streams[id];
+    await tester.enterText(input, '排队原文');
+    await tester.pump();
+    await tester.tap(send);
+    await ready(tester);
+    await tester.enterText(input, '独立草稿');
+    await tester.tap(find.byKey(const Key('wx-queue-edit')));
+    await ready(tester);
+
+    final pad = find.byKey(const Key('wx-queue-voice-edit'));
+    await tester.ensureVisible(pad);
+    final press = await tester.startGesture(tester.getCenter(pad));
+    await ready(tester);
+    await press.up();
+    await ready(tester);
+    api.finish(id, '第一条执行完毕');
+    await ready(tester);
+    expect(api.streams[id], same(stream));
+
+    stt.events.add(VoiceEvent(type: 'done', text: '语音重输'));
+    await ready(tester);
+    final edit = find.byKey(const Key('wx-edit-field'));
+    expect(tester.widget<TextField>(edit).controller!.text, '语音重输');
+    expect(tester.widget<TextField>(input).controller!.text, '独立草稿');
+    expect(api.streams[id], same(stream));
+    await tester.enterText(edit, '语音重输后微调');
+    await tester.tap(find.byKey(const Key('wx-queue-edit-save')));
+    await ready(tester);
+    expect(api.histories[id]!.last.content, '语音重输后微调');
+    expect(api.histories[id]!.last.via, 'voice');
+    api.finish(id, '第二条执行完毕');
+    await ready(tester);
+  });
+
   tearDown(RunningSessions.stopAllForTesting);
 
   testWidgets('quick voice keeps its original session before and after switching',

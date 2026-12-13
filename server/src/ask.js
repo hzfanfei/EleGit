@@ -336,6 +336,10 @@ export async function* streamAnswer({
         turnId,
         images,
         loadImages,
+        onSteerReady: !bookContext && turnId ? () => {
+          queue.push({ kind: "steerReady" });
+          notify?.();
+        } : undefined,
         onDelta: (chunk) => {
           full += chunk;
           noteLiveTurn({ ...turnCtx, answer: full, activity: lastActivity });
@@ -388,6 +392,8 @@ export async function* streamAnswer({
       if (!piece) continue;
       if (piece.kind === "status") {
         yield { type: "status", phase: piece.phase, detail: piece.detail };
+      } else if (piece.kind === "steerReady") {
+        yield { type: "steerReady" };
       } else if (piece.kind === "interaction") {
         const event = piece.event || {};
         yield {

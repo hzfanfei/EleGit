@@ -78,6 +78,7 @@ export class TemporaryConversation {
         (detail) => { turn.activity = detail; this.changed(); }, {
           ...opts,
           agentMode: opts.agentMode && !opts.planning,
+          onSteerReady: () => { turn.canSteer = true; this.changed(); },
           onEvent: (method, params) => this.activity(turn, method, params),
           onRequest: (request) => this.requestDecision(turn, request),
         });
@@ -86,6 +87,7 @@ export class TemporaryConversation {
       finalStatus = turn.stopping || this.closed ? "stopped" : "failed";
       if (finalStatus === "failed") turn.error = err.message || "回答失败";
     } finally {
+      turn.canSteer = false;
       for (const [id, request] of this.requests) {
         if (request.turn === turn) this.requests.delete(id);
       }
@@ -98,6 +100,15 @@ export class TemporaryConversation {
       this.changed();
       if (!this.closed) void this.drain();
     }
+  }
+
+  async steer(body) {
+    const turn = this.current;
+    if (!turn || turn.id !== body.turnId || turn.stopping || !turn.canSteer) {
+      throw conflict("这一轮已结束或暂时无法引导");
+    }
+    const { message, images } = validateTemporaryInput(body);
+    if (!await this.chat.steer(message, images)) throw conflict("这一轮已结束或暂时无法引导");
   }
 
   activity(turn, method, params) {

@@ -128,6 +128,12 @@ class TemporaryProjectApi extends WenxiangApi {
   Future<Uint8List> fetchChatImage(String id) async =>
       _images[id] ?? Uint8List(0);
 
+  List<String> _imageData(List<ChatImageAttachment> images) => [
+        for (final image in images)
+          if (_images[image.id] != null)
+            'data:${image.mimeType};base64,${base64Encode(_images[image.id]!)}',
+      ];
+
   @override
   Future<Map<String, dynamic>> codexModels() async {
     final data = await source.codexModels();
@@ -184,11 +190,7 @@ class TemporaryProjectApi extends WenxiangApi {
       'id': requestId,
       'message': message,
       ...options(agentMode),
-      'images': [
-        for (final image in images)
-          if (_images[image.id] != null)
-            'data:${image.mimeType};base64,${base64Encode(_images[image.id]!)}'
-      ],
+      'images': _imageData(images),
       'history': [
         for (final m in history.take(history.isEmpty ? 0 : history.length - 1))
           if (m.role != 'error') {'role': m.role, 'content': m.content}
@@ -217,6 +219,7 @@ class TemporaryProjectApi extends WenxiangApi {
         prefix = '',
         lastActivity = '',
         decisionId = '';
+    var steerReady = false;
     var failures = 0;
     while (!_closed &&
         !_cancelled.contains(id) &&
@@ -234,6 +237,11 @@ class TemporaryProjectApi extends WenxiangApi {
             turn = turns.where((t) => t['id'] == watchedId).firstOrNull;
           }
           if (turn != null) {
+            final canSteer = turn['canSteer'] == true;
+            if (canSteer != steerReady) {
+              steerReady = canSteer;
+              yield ChatStreamEvent(type: canSteer ? 'steerReady' : 'steerClosed');
+            }
             final text = prefix + (turn['answer']?.toString() ?? '');
             if (text.startsWith(shown) && text.length > shown.length) {
               yield ChatStreamEvent(
@@ -328,6 +336,23 @@ class TemporaryProjectApi extends WenxiangApi {
             source.temporaryFileUri(id, '${file['path']}', '${snapshot['downloadKey']}').toString();
         return '[${match[1]}]($url)';
       });
+
+  @override
+  Future<void> steerChat({
+    required String sessionId,
+    required String turnId,
+    required String message,
+    List<ChatImageAttachment> images = const [],
+  }) async {
+    final activeTurn = _activeTurns[sessionId];
+    if (activeTurn == null) throw ApiException('这一轮已结束');
+    final data = _imageData(images);
+    if (data.length != images.length) throw ApiException('部分附图不可用，请重新上传');
+    await source.temporaryChatRequest(sessionId,
+        method: 'POST',
+        suffix: '/steer',
+        body: {'turnId': activeTurn, 'message': message, 'images': data});
+  }
 
   @override
   void cancelChat({String? sessionId, String? turnId}) {
