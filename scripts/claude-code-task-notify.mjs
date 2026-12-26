@@ -8,6 +8,7 @@
 // Reads `.env` from the project root for WENXIANG_PUBLIC_URL and
 // WENXIANG_API_KEY. Failures only console.warn; never break Claude Code.
 
+import { deviceFetch } from "../server/src/device-fetch.js";
 import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { findTaskCompletionMarker } from "../server/src/task-completion.js";
@@ -77,7 +78,7 @@ function summariseAfterMarker(fullText) {
 }
 
 async function postNotification({ url, key, payload }) {
-  const res = await fetch(`${url.replace(/\/$/, "")}/v1/inbox`, {
+  const res = await deviceFetch(`${url.replace(/\/$/, "")}/v1/inbox`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

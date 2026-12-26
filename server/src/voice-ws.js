@@ -177,14 +177,12 @@ export function attachVoiceGateway(httpServer, {
   httpServer.on("upgrade", (req, socket, head) => {
     if (!isVoiceUpgrade(req)) return;
     if (!isVoiceCallEnabled()) {
-      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
-      socket.destroy();
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
       return;
     }
     const expected = String(getApiKey?.() || "");
     if (!expected || voiceKeyFromRequest(req) !== expected) {
-      socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
-      socket.destroy();
+      socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => {

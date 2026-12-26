@@ -163,6 +163,7 @@ class ShellPageState extends State<ShellPage> with WidgetsBindingObserver {
   }
 
   Future<ServerStatus> _connect(WenxiangApi api) async {
+    if (api.apiKey.isEmpty) throw ApiException('请通过电脑 USB 重新配对问象。');
     await api.ping();
     return api.status();
   }

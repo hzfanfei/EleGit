@@ -113,3 +113,21 @@ describe("GitHub session restore", () => {
     assert.equal(resolveGithubToken({ githubToken: "" }, { GITHUB_TOKEN: "gho_from_env" }), "gho_from_env");
   });
 });
+
+it("refreshes rotated credentials inherited from a running supervisor", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "wenxiang-rotation-"));
+  const file = path.join(dir, ".env");
+  const names = ["WENXIANG_API_KEY", "WENXIANG_STATIC_TOKEN"];
+  const saved = names.map(name => process.env[name]);
+  try {
+    await writeFile(file, names.map(name => name + "=rotated-fixture").join("\n"));
+    for (const name of names) process.env[name] = "old-fixture";
+    loadLocalEnv(file);
+    for (const name of names) assert.equal(process.env[name], "rotated-fixture");
+  } finally {
+    names.forEach((name, i) => {
+      if (saved[i] === undefined) delete process.env[name];
+      else process.env[name] = saved[i];
+    });
+  }
+});

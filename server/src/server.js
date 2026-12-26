@@ -1,4 +1,4 @@
-import { attachDeviceTls } from "./device-tls.js";
+import { deviceGateway } from "./device-tls.js";
 import { createChatTurns } from "./chat-turns.js";
 import { measureModelSpeed } from "./model-speed.js";
 import { listCodexModels, readCodexRateLimits } from "./codex-models.js";
@@ -1891,7 +1891,17 @@ app.post("/v1/inbox", async (req, res) => {
 });
 
 const httpServer = createServer(app);
-attachDeviceTls(httpServer);
+// Only the TLS terminator can dispatch to httpServer. Public requests are
+// limited to health, the external OAuth callback and scoped APK grants.
+const gateway = deviceGateway(httpServer, (req, res) => {
+  const path = req.url.split("?")[0];
+  if (req.method === "GET" && (path === "/health" || path === "/oauth/github/callback" ||
+      (path.startsWith("/files/") && validReleaseGrant(path.slice(7),
+        Object.fromEntries(new URLSearchParams(req.url.slice(path.length + 1))), store.config.staticToken)))) {
+    return app(req, res);
+  }
+  res.writeHead(403).end("device TLS required");
+});
 // Both must be 0. Node still sweeps sockets when only requestTimeout is cleared,
 // and that sweep closes a live /v1/chat body (phone: Connection closed while receiving data).
 httpServer.requestTimeout = 0;
@@ -1929,7 +1939,6 @@ function logCompanionStartup() {
   });
   console.log(`问象 companion listening on http://${BIND}:${PORT}`);
   console.log(`Public URL: ${store.config.publicUrl}`);
-  console.log(`API key: ${store.config.apiKey}`);
   console.log(`Config: ${store.file}`);
   console.log(`Workspace: ${store.config.workspaceRoot}`);
   console.log(`Static files: ${staticDir(store.config.workspaceRoot)}`);
@@ -2012,7 +2021,7 @@ async function startCompanion() {
   }
   startScriptActivityTicker({ workspaceRoot: store.config.workspaceRoot });
   await ensureStaticDir(store.config.workspaceRoot);
-  const bound = await bindCompanion(httpServer, PORT, BIND);
+  const bound = await bindCompanion(gateway, PORT, BIND);
   if (bound === "busy") {
     console.error(`问象已在端口 ${PORT} 运行，不再启动第二套。`);
     process.exit(COMPANION_ALREADY_RUNNING);
@@ -2031,7 +2040,7 @@ function shutdownCompanion() {
   shutdownFunasrAsrWorker();
   shutdownCosyVoiceTtsWorker();
   tunnelHealth.stop();
-  httpServer.close(() => process.exit(0));
+  gateway.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 3000).unref();
 }
 

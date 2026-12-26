@@ -5,6 +5,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'config.dart';
 import 'device_transport.dart';
 
 import 'app_brand.dart';
@@ -13,9 +14,10 @@ import 'screens/shell_page.dart';
 import 'theme.dart';
 import 'utils/notification_center.dart';
 
-void main() {
+Future<void> main() async {
   DeviceTransport.install();
   WidgetsFlutterBinding.ensureInitialized();
+  await AppEnv.loadPairing();
   final previous = FlutterError.onError;
   FlutterError.onError = (details) {
     ClientErrorLog.instance.note(

@@ -20,7 +20,11 @@ export function defaultEnvFile() {
 /** Load root .env (then server/.env fallback) into process.env. Existing env wins. */
 export function loadLocalEnv(file = defaultEnvFile()) {
   if (!file || !existsSync(file)) return { loaded: false, file };
-  loadDotenv({ path: file, override: false, quiet: true });
+  const { parsed } = loadDotenv({ path: file, override: false, quiet: true });
+  // A long-running supervisor may still have pre-rotation values.
+  for (const key of ["WENXIANG_API_KEY", "WENXIANG_STATIC_TOKEN"]) {
+    if (parsed?.[key]) process.env[key] = parsed[key];
+  }
   return { loaded: true, file };
 }
 

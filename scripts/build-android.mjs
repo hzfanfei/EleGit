@@ -50,7 +50,7 @@ export function replaceVersionLine(text, name, build) {
 function main() {
   const envFile = process.env.WENXIANG_ANDROID_ENV_FILE || path.join(root, ".env");
   if (!existsSync(envFile)) {
-    throw new Error(`找不到 ${envFile}。请提供原服务的 WENXIANG_PUBLIC_URL 和 WENXIANG_API_KEY。`);
+    throw new Error(`找不到 ${envFile}。请提供原服务的 WENXIANG_PUBLIC_URL。`);
   }
   const envText = readFileSync(envFile, "utf8");
   function envValue(key) {
@@ -60,15 +60,15 @@ function main() {
   }
   const defines = {};
   for (const key of [
-    "WENXIANG_PUBLIC_URL", "WENXIANG_API_KEY",
-    "WENXIANG_SECONDARY_PUBLIC_URL", "WENXIANG_SECONDARY_API_KEY",
+    "WENXIANG_PUBLIC_URL",
+    "WENXIANG_SECONDARY_PUBLIC_URL",
     "WENXIANG_APP_LABEL", "WENXIANG_BACKUP",
   ]) {
     const value = envValue(key);
     if (value) defines[key] = value;
   }
-  if (!defines.WENXIANG_PUBLIC_URL || !defines.WENXIANG_API_KEY) {
-    throw new Error("打包配置需要填写 WENXIANG_PUBLIC_URL 和 WENXIANG_API_KEY");
+  if (!defines.WENXIANG_PUBLIC_URL) {
+    throw new Error("打包配置需要填写 WENXIANG_PUBLIC_URL");
   }
 
   const original = readFileSync(pubspecFile, "utf8");

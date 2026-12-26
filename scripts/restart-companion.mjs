@@ -5,6 +5,7 @@
  * Usage: node scripts/restart-companion.mjs [optional reason text]
  */
 
+import { deviceFetch } from "../server/src/device-fetch.js";
 import { spawnSync } from "node:child_process";
 import { loadLocalEnv } from "../server/src/env.js";
 import { listeningPidsFromNetstat } from "../server/src/listen-pid.js";
@@ -61,7 +62,7 @@ function killListenerOnPort(p) {
 async function handoffTurns(detach) {
   if (!apiKey) return;
   try {
-    await fetch(`${baseUrl}/v1/system/handoff-turns`, {
+    await deviceFetch(`${baseUrl}/v1/system/handoff-turns`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -78,6 +79,7 @@ async function main() {
   await handoffTurns(false);
   const notice = await publishRestartNoticeLive({
     baseUrl,
+    fetchImpl: deviceFetch,
     apiKey,
     workspaceRoot: await configuredWorkspaceRoot(),
     reason,

@@ -196,8 +196,7 @@ export function attachSttGateway(httpServer, {
     if (!isSttUpgrade(req)) return;
     const expected = String(getApiKey?.() || "");
     if (!expected || voiceKeyFromRequest(req) !== expected) {
-      socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
-      socket.destroy();
+      socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => {

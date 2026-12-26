@@ -43,8 +43,7 @@ export function attachNotifications(httpServer, { getStore }) {
       }
     })();
     if (!expected || apiKey !== expected) {
-      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
-      socket.destroy();
+      socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
