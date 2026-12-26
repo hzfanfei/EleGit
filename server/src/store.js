@@ -66,6 +66,7 @@ function applyEnv(config) {
   if (process.env.WENXIANG_STATIC_TOKEN) {
     config.staticToken = process.env.WENXIANG_STATIC_TOKEN;
   }
+  config.downloadSigningKey ||= randomBytes(32).toString("hex");
   if (!config.staticToken) {
     config.staticToken = randomBytes(24).toString("hex");
   }

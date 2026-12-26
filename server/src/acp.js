@@ -509,9 +509,9 @@ export function buildAcpPrompt({
         ? "You may copy finished images, APKs, and other downloadable files into this directory, including subfolders. Do not put secrets, tokens, or .env files there."
         : "Do not write files. If a download already exists, you may give the user its link.",
     );
-    if (staticFiles.linkTemplate) {
+    if (staticFiles.signer) {
       lines.push(
-        `When a file is in that directory, give the user this phone download link, replacing <path> with the relative path using forward slashes: ${staticFiles.linkTemplate}`,
+        `For a requested public download run node "${staticFiles.signer}" "<relative/path>" with the exact relative filename. Return the resulting 7-day URL unchanged. Never print credentials or share private files without permission.`,
       );
     }
   }

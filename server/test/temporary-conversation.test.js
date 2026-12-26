@@ -169,7 +169,7 @@ test('generated files get stable online links and stay in the static library aft
   process.env.WENXIANG_STATIC_DIR = staticRoot;
   const chat = fakeChat();
   chat.cwd = path.join(workspace, 'session');
-  const config = { workspaceRoot: workspace, publicUrl: 'https://example.test', staticToken: 'static-token' };
+  const config = { workspaceRoot: workspace, publicUrl: 'https://example.test', downloadSigningKey: 'static-token' };
   const conversation = new TemporaryConversation(chat, { getStaticConfig: () => config });
   const relative = 'outputs/画稿 (100%).svg';
   try {
@@ -181,7 +181,7 @@ test('generated files get stable online links and stay in the static library aft
     await writeFile(path.join(chat.cwd, '.images-test', 'image-1.jpg'), 'uploaded photo');
     const answer = await conversation.fileLinksReply();
     const svg = conversation.files.find(file => file.path === relative);
-    assert.match(svg.downloadUrl, /%28.*%25%29\.svg\?token=static-token$/);
+    assert.match(svg.downloadUrl, /%28.*%25%29\.svg\?expires=\d+&rev=\w+&grant=\w+$/);
     assert.ok(answer.includes(`[${relative}](${svg.downloadUrl})`));
     assert.equal(conversation.files.length, 2);
     assert.equal(await conversation.fileLinksReply(), '');
@@ -197,9 +197,9 @@ test('generated files get stable online links and stay in the static library aft
     ).abs, 'utf8');
     assert.equal(await readLink(svg), 'first');
     assert.equal(await readLink(revised), 'revised');
-    const listed = await listStaticFiles(workspace, { publicUrl: config.publicUrl, token: config.staticToken });
+    const listed = await listStaticFiles(workspace, { publicUrl: config.publicUrl, downloadSigningKey: config.downloadSigningKey });
     assert.equal(listed.files.length, 3);
-    assert.ok(listed.files.some(file => file.downloadUrl === revised.downloadUrl));
+    assert.ok(listed.files.some(file => new URL(file.downloadUrl).pathname === new URL(revised.downloadUrl).pathname));
   } finally {
     await conversation.close();
     if (previous === undefined) delete process.env.WENXIANG_STATIC_DIR;

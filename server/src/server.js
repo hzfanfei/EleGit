@@ -119,15 +119,10 @@ import {
   ensureStaticDir,
   deleteStaticFile,
   listStaticFiles,
-  openStaticFileStream,
-  resolveStaticFile,
-  staticContentDisposition,
+  downloadHandler,
+  issueFileLink,
   staticDir,
-  staticDownloadAuthorized,
-  validReleaseGrant,
   staticFilesPrompt,
-  temporaryArtifactsFolder,
-  contentTypeForStatic,
 } from "./static-files.js";
 import { clearInbox, listInbox, markInboxRead } from "./inbox.js";
 import { downloadBookFromUrl, importEpubBuffer, searchBooks } from "./books-search.js";
@@ -135,7 +130,6 @@ import { getBookDownloadJob, startBookDownloadJob } from "./book-download-jobs.j
 import { beginHandoff, handoffActive, publishLiveTurnSnapshots } from "./live-turns.js";
 import { attachNotifications, publishInboxNotice } from "./notifications.js";
 import { startScriptActivityTicker } from "./script-activity-ticker.js";
-import { stat } from "node:fs/promises";
 import { cleanupAbandonedTemporaryChats, createTemporaryChats, TemporaryChat } from "./temporary-chat.js";
 import { TemporaryConversation } from "./temporary-conversation.js";
 import { attachTemporaryDownloads, attachTemporaryRoutes } from "./temporary-chat-routes.js";
@@ -273,44 +267,7 @@ app.get("/health", (_req, res) => {
   });
 });
 
-app.get(/^\/files\/(.+)$/, async (req, res) => {
-  try {
-    if (
-      !validReleaseGrant(req.path.slice("/files/".length), req.query, store.config.staticToken) &&
-      !staticDownloadAuthorized({
-        token: req.query.token,
-        headerKey: req.get("X-Wenxiang-Key"),
-        staticToken: store.config.staticToken,
-        apiKey: store.config.apiKey,
-      })
-    ) {
-      res.status(401).json({ error: "下载链接无效", code: "static_unauthorized" });
-      return;
-    }
-    const root = staticDir(store.config.workspaceRoot);
-    const { relative, abs } = resolveStaticFile(root, req.path.slice("/files/".length));
-    const info = await stat(abs);
-    if (!info.isFile()) {
-      res.status(404).json({ error: "文件不存在", code: "static_missing" });
-      return;
-    }
-    res.setHeader("Content-Type", contentTypeForStatic(relative));
-    if (relative.toLowerCase().startsWith(`${temporaryArtifactsFolder}/`)) {
-      res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'");
-      res.setHeader("X-Content-Type-Options", "nosniff");
-    }
-    res.setHeader("Content-Length", String(info.size));
-    res.setHeader("Content-Disposition", staticContentDisposition(relative, relative));
-    res.setHeader("Cache-Control", "private, no-cache");
-    openStaticFileStream(abs).pipe(res);
-  } catch (err) {
-    if (err?.code === "ENOENT") {
-      res.status(404).json({ error: "文件不存在", code: "static_missing" });
-      return;
-    }
-    sendError(res, err);
-  }
-});
+app.get(/^\/files\/.+$/, downloadHandler(store.config, { inner: true }));
 
 app.get("/oauth/github/callback", async (req, res) => {
   const state = String(req.query.state || "");
@@ -689,11 +646,22 @@ app.delete("/v1/repos/:owner/:repo/sessions/:id", async (req, res) => {
   }
 });
 
+app.post("/v1/static/link", async (req, res) => {
+  try {
+    const relative = req.body?.path;
+    if (typeof relative !== "string") return res.sendStatus(400);
+    const downloadUrl = await issueFileLink(store.config, relative);
+    res.set("Cache-Control", "no-store").json({ downloadUrl });
+  } catch (err) {
+    res.sendStatus(err.code === "ENOENT" ? 404 : 400);
+  }
+});
+
 app.get("/v1/static", async (_req, res) => {
   try {
     const listed = await listStaticFiles(store.config.workspaceRoot, {
       publicUrl: store.config.publicUrl,
-      token: store.config.staticToken,
+      downloadSigningKey: store.config.downloadSigningKey,
     });
     res.json(listed);
   } catch (err) {
@@ -1891,16 +1859,17 @@ app.post("/v1/inbox", async (req, res) => {
 });
 
 const httpServer = createServer(app);
-// Only the TLS terminator can dispatch to httpServer. Public requests are
-// limited to health, the external OAuth callback and scoped APK grants.
+// Public file requests never enter the application router.
+const downloads = express();
+downloads.disable("x-powered-by");
+downloads.get(/^\/files\/.+$/, downloadHandler(store.config));
+downloads.use((_req, res) => res.sendStatus(403));
 const gateway = deviceGateway(httpServer, (req, res) => {
   const path = req.url.split("?")[0];
-  if (req.method === "GET" && (path === "/health" || path === "/oauth/github/callback" ||
-      (path.startsWith("/files/") && validReleaseGrant(path.slice(7),
-        Object.fromEntries(new URLSearchParams(req.url.slice(path.length + 1))), store.config.staticToken)))) {
+  if (req.method === "GET" && (path === "/health" || path === "/oauth/github/callback")) {
     return app(req, res);
   }
-  res.writeHead(403).end("device TLS required");
+  downloads(req, res);
 });
 // Both must be 0. Node still sweeps sockets when only requestTimeout is cleared,
 // and that sweep closes a live /v1/chat body (phone: Connection closed while receiving data).

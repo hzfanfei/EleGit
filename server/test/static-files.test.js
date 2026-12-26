@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import express from "express";
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -11,7 +13,9 @@ import {
   resolveStaticFile,
   staticContentDisposition,
   staticDir,
-  staticDownloadAuthorized,
+  validFileGrant,
+  issueFileLink,
+  downloadHandler,
   releaseGrant,
   validReleaseGrant,
   staticDownloadUrl,
@@ -41,28 +45,70 @@ describe("static files", () => {
     assert.equal(ok.abs, path.resolve(root, "demo", "app release.apk"));
   });
 
-  it("builds a phone download link and authorizes only that token", () => {
-    const url = staticDownloadUrl(
-      "https://example.ngrok.dev/",
-      "demo/问象.apk",
-      "tok en",
-    );
-    assert.equal(
-      url,
-      "https://example.ngrok.dev/files/demo/%E9%97%AE%E8%B1%A1.apk?token=tok%20en",
-    );
-    assert.equal(
-      staticDownloadAuthorized({ token: "tok en", staticToken: "tok en", apiKey: "api" }),
-      true,
-    );
-    assert.equal(
-      staticDownloadAuthorized({ headerKey: "api", staticToken: "tok en", apiKey: "api" }),
-      true,
-    );
-    assert.equal(
-      staticDownloadAuthorized({ token: "api", staticToken: "tok en", apiKey: "api" }),
-      false,
-    );
+  it("binds a signature to one file for seven days without disclosing the key", () => {
+    const now = 1800000000000;
+    const relative = "demo/问象 (100%).pdf";
+    const key = "library-secret";
+    const url = new URL(staticDownloadUrl("https://example.test/", relative, key,
+      { size: 10, mtimeMs: 1, ctimeMs: 1 }, now));
+    assert.equal(decodeURIComponent(url.pathname), "/files/" + relative);
+    assert.ok(!url.href.includes(key));
+    const q = Object.fromEntries(url.searchParams);
+    const end = now + 7 * 86400000;
+    assert.equal(Number(q.expires) * 1000, end);
+    assert.ok(validFileGrant(relative, q, key, end - 1));
+    assert.ok(!validFileGrant(relative, q, key, end));
+    assert.ok(!validFileGrant(relative, q, key, now - 1000));
+    assert.ok(!validFileGrant(relative, q, "other", now));
+    assert.ok(!validFileGrant(relative + ".zip", q, key, now));
+    assert.ok(!validFileGrant(relative, { ...q, expires: String(+q.expires - 1) }, key, now));
+    assert.ok(!validFileGrant(relative, { ...q, rev: "0".repeat(32) }, key, now));
+  });
+
+  it("serves only a signed version, supports range requests and rejects directory links", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "wx-share-"));
+    const previous = process.env.WENXIANG_STATIC_DIR;
+    const dir = path.join(root, "assets");
+    process.env.WENXIANG_STATIC_DIR = dir;
+    const config = { workspaceRoot: root, downloadSigningKey: "key", staticToken: "legacy", apiKey: "api" };
+    const app = express();
+    app.get(/^\/files\/.+$/, downloadHandler(config));
+    const server = app.listen(0, "127.0.0.1");
+    try {
+      await once(server, "listening");
+      config.publicUrl = "http://127.0.0.1:" + server.address().port;
+      await mkdir(path.join(dir, "a"), { recursive: true });
+      const name = "a/行情 (100%) #1.pdf";
+      await writeFile(path.join(dir, name), "abcdef");
+      await writeFile(path.join(dir, "a/b.txt"), "other");
+      const url = await issueFileLink(config, name);
+      const r = await fetch(url);
+      assert.equal(r.status, 200);
+      assert.equal(await r.text(), "abcdef");
+      assert.match(r.headers.get("cache-control"), /no-store/);
+      assert.equal((await fetch(url, { method: "HEAD" })).status, 200);
+      const range = await fetch(url, { headers: { Range: "bytes=1-2" } });
+      assert.equal(range.status, 206);
+      assert.equal(await range.text(), "bc");
+      for (const path of ["a/b.txt", "a", ".env", "a%2F..%2Fb.txt"]) {
+        const target = new URL(url);
+        target.pathname = "/files/" + path;
+        assert.equal((await fetch(target)).status, 403);
+      }
+      assert.equal((await fetch(url + "&grant=fake")).status, 403);
+      assert.equal((await fetch(url.split("?")[0] + "?token=legacy",
+        { headers: { "X-Wenxiang-Key": "api" } })).status, 403);
+      await writeFile(path.join(dir, name), "replacement");
+      assert.equal((await fetch(url)).status, 410);
+      await assert.rejects(issueFileLink(config, "a"));
+      await symlink(root, path.join(dir, "other"), "junction");
+      await assert.rejects(issueFileLink(config, "other/assets/a/b.txt"));
+    } finally {
+      server.close();
+      if (previous === undefined) delete process.env.WENXIANG_STATIC_DIR;
+      else process.env.WENXIANG_STATIC_DIR = previous;
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("marks apk as a download and images as inline", () => {
@@ -84,12 +130,12 @@ describe("static files", () => {
       await writeFile(path.join(dir, ".secret"), "nope");
       const listed = await listStaticFiles(workspace, {
         publicUrl: "https://example.ngrok.dev",
-        token: "tok",
+        downloadSigningKey: "tok",
       });
       assert.equal(listed.files.length, 1);
       assert.equal(listed.files[0].path, "demo/app.apk");
       assert.equal(listed.files[0].size, 3);
-      assert.match(listed.files[0].downloadUrl, /\/files\/demo\/app\.apk\?token=tok$/);
+      assert.match(listed.files[0].downloadUrl, /\/files\/demo\/app\.apk\?expires=\d+&rev=\w+&grant=\w+$/);
     } finally {
       if (previous === undefined) delete process.env.WENXIANG_STATIC_DIR;
       else process.env.WENXIANG_STATIC_DIR = previous;
@@ -116,7 +162,7 @@ describe("static files", () => {
     }
   });
 
-  it("gives the agent a directory and a link template", () => {
+  it("gives the agent a directory and a signer path without credentials", () => {
     const previous = process.env.WENXIANG_STATIC_DIR;
     delete process.env.WENXIANG_STATIC_DIR;
     try {
@@ -126,7 +172,8 @@ describe("static files", () => {
         staticToken: "abc",
       });
       assert.match(prompt.dir, /static$/);
-      assert.equal(prompt.linkTemplate, "https://example.ngrok.dev/files/<path>?token=abc");
+      assert.match(prompt.signer, /share-file\.mjs$/);
+      assert.ok(!JSON.stringify(prompt).includes("token=abc"));
     } finally {
       if (previous === undefined) delete process.env.WENXIANG_STATIC_DIR;
       else process.env.WENXIANG_STATIC_DIR = previous;

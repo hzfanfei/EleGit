@@ -566,11 +566,11 @@ describe("buildBookAcpPrompt", () => {
       agentMode: true,
       staticFiles: {
         dir: "C:\\问象\\static",
-        linkTemplate: "https://example.ngrok.dev/files/<path>?token=abc",
+        signer: "/tools/share-file.mjs",
       },
     });
     assert.match(downloads, /C:\\问象\\static/);
-    assert.match(downloads, /files\/<path>\?token=abc/);
+    assert.match(downloads, /share-file\.mjs/);
     assert.match(downloads, /Do not put secrets/);
   });
 });

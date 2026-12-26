@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter, on } from "node:events";
 import { copyFile, lstat, mkdir, readdir, realpath, rename, unlink } from "node:fs/promises";
 import path from "node:path";
-import { resolveStaticFile, staticDir, staticDownloadUrl, temporaryArtifactsFolder } from "./static-files.js";
+import { resolveStaticFile, staticDir, issueFileLink, temporaryArtifactsFolder } from "./static-files.js";
 
 const terminal = new Set(["completed", "failed", "stopped"]);
 const conflict = (message) => Object.assign(new Error(message), { status: 409 });
@@ -263,12 +263,12 @@ export class TemporaryConversation {
   }
 
   async publishFile(file, info, config, batch) {
-    const { workspaceRoot, publicUrl, staticToken } = config;
-    if (!publicUrl || !staticToken) throw new Error("静态资源链接未配置");
+    const { workspaceRoot, publicUrl, downloadSigningKey } = config;
+    if (!publicUrl || !downloadSigningKey) throw new Error("静态资源链接未配置");
     const revision = `${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
     const published = this.publishedFiles.get(file.path);
     if (published?.revision === revision) {
-      file.downloadUrl = staticDownloadUrl(publicUrl, published.path, staticToken);
+      file.downloadUrl = await issueFileLink(config, published.path);
       return false;
     }
 
@@ -284,7 +284,7 @@ export class TemporaryConversation {
       await unlink(staging).catch(() => {});
     }
     this.publishedFiles.set(file.path, { revision, path: destination });
-    file.downloadUrl = staticDownloadUrl(publicUrl, destination, staticToken);
+    file.downloadUrl = await issueFileLink(config, destination);
     return true;
   }
 

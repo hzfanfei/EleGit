@@ -16,9 +16,10 @@ export async function deviceFetch(url, { method = "GET", headers, body } = {}) {
   const ca = readFileSync(join(homedir(), ".wenxiang", "transport", "wenxiang.crt"));
   const ws = new WebSocket(`ws://127.0.0.1:${Number(process.env.WENXIANG_PORT || 8787)}/_device/tls`,
     { handshakeTimeout: 5000, perMessageDeflate: false });
+  let socket;
   try {
     await once(ws, "open");
-    const socket = connect({ socket: createWebSocketStream(ws), ca, servername: publicHost,
+    socket = connect({ socket: createWebSocketStream(ws), ca, servername: publicHost,
       minVersion: "TLSv1.3" });
     socket.setTimeout(10000, () => socket.destroy(new Error("Companion timeout")));
     await once(socket, "secureConnect");
@@ -27,10 +28,16 @@ export async function deviceFetch(url, { method = "GET", headers, body } = {}) {
     const ready = once(req, "response");
     req.end(body);
     const [res] = await ready;
+    // After the headers arrive, once(req, "response") no longer owns errors.
+    // Propagate interrupted downloads, but ignore a late TLS shutdown after EOF.
+    req.on("error", error => {
+      if (!res.complete) res.destroy(error);
+    });
     const parts = [];
     for await (const part of res) parts.push(part);
     return new Response(parts.length ? Buffer.concat(parts) : null, {status: res.statusCode});
   } finally {
-    ws.terminate();
+    if (socket) socket.destroy();
+    else ws.terminate();
   }
 }
