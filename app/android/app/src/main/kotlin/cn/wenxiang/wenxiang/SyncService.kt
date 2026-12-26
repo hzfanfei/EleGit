@@ -11,8 +11,12 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
+import io.flutter.FlutterInjector
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.dart.DartExecutor
+import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -22,6 +26,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 /// listener does not run until the user comes back.
 class SyncService : Service() {
     private val handler = Handler(Looper.getMainLooper())
+    private var engine: FlutterEngine? = null
+    private var destroyed = false
     private val polling = AtomicBoolean(false)
     private val poll: Runnable = object : Runnable {
         override fun run() {
@@ -55,7 +61,10 @@ class SyncService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val url = intent?.getStringExtra("baseUrl").orEmpty().trim()
         val key = intent?.getStringExtra("apiKey").orEmpty().trim()
-        if (url.isNotEmpty()) baseUrl = url
+        if (url.isNotEmpty()) {
+            protectedRoute = intent?.getBooleanExtra("protected", false) == true
+            baseUrl = url
+        }
         if (key.isNotEmpty()) apiKey = key
         val notification = buildOngoing()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -81,6 +90,9 @@ class SyncService : Service() {
             stopForegroundCompat()
         } catch (_: Exception) {
         }
+        destroyed = true
+        engine?.destroy()
+        engine = null
         super.onDestroy()
     }
 
@@ -92,7 +104,7 @@ class SyncService : Service() {
         if (!polling.compareAndSet(false, true)) return
         Thread {
             try {
-                val body = http(root, key, "GET", "/v1/inbox", null) ?: return@Thread
+                val body = http(root, key, "GET", "/v1/inbox") ?: return@Thread
                 val items = JSONObject(body).optJSONArray("items") ?: return@Thread
                 for (i in 0 until items.length()) {
                     val item = items.optJSONObject(i) ?: continue
@@ -145,7 +157,7 @@ class SyncService : Service() {
 
     private fun markInboxRead(id: String, root: String, key: String) {
         val enc = URLEncoder.encode(id, Charsets.UTF_8.name())
-        http(root, key, "POST", "/v1/inbox/$enc/read", null)
+        http(root, key, "POST", "/v1/inbox/$enc/read")
     }
 
     private fun http(
@@ -153,23 +165,35 @@ class SyncService : Service() {
         key: String,
         method: String,
         path: String,
-        payload: String?,
     ): String? {
-        val conn = URL(root + path).openConnection() as HttpURLConnection
-        conn.requestMethod = method
-        conn.connectTimeout = 8000
-        conn.readTimeout = 8000
-        conn.setRequestProperty("X-Wenxiang-Key", key)
-        if (payload != null) {
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/json")
-            conn.outputStream.use { it.write(payload.toByteArray()) }
+        val latch = CountDownLatch(1)
+        var body: String? = null
+        handler.post {
+            if (destroyed || root != baseUrl.trimEnd('/') || key != apiKey) {
+                latch.countDown()
+                return@post
+            }
+            try {
+                val worker = engine ?: FlutterEngine(applicationContext, null, false).also {
+                    val bundle = FlutterInjector.instance().flutterLoader().findAppBundlePath()
+                    it.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint(bundle, "syncInbox"))
+                    engine = it
+                }
+                val channel = MethodChannel(worker.dartExecutor.binaryMessenger, "cn.wenxiang.wenxiang/inbox_http")
+                val args = mapOf("root" to root, "key" to key, "path" to path, "protected" to protectedRoute)
+                channel.invokeMethod(method, args, object : MethodChannel.Result {
+                    override fun success(result: Any?) {
+                        body = result as? String
+                        latch.countDown()
+                    }
+                    override fun error(code: String, message: String?, details: Any?) = latch.countDown()
+                    override fun notImplemented() = latch.countDown()
+                })
+            } catch (_: Exception) {
+                latch.countDown()
+            }
         }
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        if (code !in 200..299) return null
-        return text
+        return if (latch.await(25, TimeUnit.SECONDS)) body else null
     }
 
     private fun stopForegroundCompat() {
@@ -224,6 +248,9 @@ class SyncService : Service() {
     companion object {
         @Volatile
         var activityVisible: Boolean = true
+
+        @Volatile
+        var protectedRoute = false
 
         @Volatile
         var baseUrl: String = ""

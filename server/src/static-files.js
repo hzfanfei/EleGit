@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, readdir, stat, unlink } from "node:fs/promises";
 import path from "node:path";
@@ -54,6 +55,23 @@ export async function ensureStaticDir(workspaceRoot) {
   const dir = staticDir(workspaceRoot);
   await mkdir(dir, { recursive: true });
   return dir;
+}
+
+// Browser installs cannot use device TLS yet. Never put the library-wide
+// token in a bootstrap link. Each grant is scoped to one release and expiry.
+export function releaseGrant(filename, expires, secret) {
+  return createHmac("sha256", secret).update(`apk\n${filename}\n${expires}`).digest("hex");
+}
+
+export function validReleaseGrant(rawPath, query, secret, now = Date.now()) {
+  if (!secret || !/^[a-f0-9]{64}$/.test(String(query.grant)) ||
+      typeof query.grant !== "string" || !/^\d{10}$/.test(query.expires)) return false;
+  let filename;
+  try { filename = decodeURIComponent(rawPath); } catch { return false; }
+  if (!/^问象-v\d+\.\d+\.\d+-\d+\.apk$/.test(filename)) return false;
+  const ttl = Number(query.expires) * 1000 - now;
+  if (!(ttl > 0 && ttl <= 7 * 86400000)) return false;
+  return timingSafeEqual(Buffer.from(query.grant), Buffer.from(releaseGrant(filename, query.expires, secret)));
 }
 
 export function staticDownloadAuthorized({ token, headerKey, staticToken, apiKey } = {}) {

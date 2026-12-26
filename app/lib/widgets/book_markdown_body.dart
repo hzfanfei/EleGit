@@ -1,7 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
+import '../utils/device_link.dart';
 import '../api/wenxiang_api.dart';
 import '../theme.dart';
 import '../utils/book_markdown_assets.dart';
@@ -116,10 +116,7 @@ class _BookMarkdownBodyState extends State<BookMarkdownBody> {
           final external = bookMarkdownExternalUri(target);
           if (external != null) {
             () async {
-              final opened = await launchUrl(
-                external,
-                mode: LaunchMode.externalApplication,
-              );
+              final opened = await openDeviceLink(external);
               if (!opened && messenger != null && messenger.mounted) {
                 messenger.showSnackBar(
                   SnackBar(

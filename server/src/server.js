@@ -1,3 +1,4 @@
+import { attachDeviceTls } from "./device-tls.js";
 import { createChatTurns } from "./chat-turns.js";
 import { measureModelSpeed } from "./model-speed.js";
 import { listCodexModels, readCodexRateLimits } from "./codex-models.js";
@@ -123,6 +124,7 @@ import {
   staticContentDisposition,
   staticDir,
   staticDownloadAuthorized,
+  validReleaseGrant,
   staticFilesPrompt,
   temporaryArtifactsFolder,
   contentTypeForStatic,
@@ -274,6 +276,7 @@ app.get("/health", (_req, res) => {
 app.get(/^\/files\/(.+)$/, async (req, res) => {
   try {
     if (
+      !validReleaseGrant(req.path.slice("/files/".length), req.query, store.config.staticToken) &&
       !staticDownloadAuthorized({
         token: req.query.token,
         headerKey: req.get("X-Wenxiang-Key"),
@@ -1888,6 +1891,7 @@ app.post("/v1/inbox", async (req, res) => {
 });
 
 const httpServer = createServer(app);
+attachDeviceTls(httpServer);
 // Both must be 0. Node still sweeps sockets when only requestTimeout is cleared,
 // and that sweep closes a live /v1/chat body (phone: Connection closed while receiving data).
 httpServer.requestTimeout = 0;

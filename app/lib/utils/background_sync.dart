@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 
 import '../api/wenxiang_api.dart';
+import '../transport_identity.dart';
 
 /// Holds the Android process in a `dataSync` foreground service while the
 /// user has local notifications enabled, so the WebSocket listener can keep
@@ -22,6 +23,7 @@ class BackgroundSync {
     try {
       await _channel.invokeMethod<void>('start', {
         'baseUrl': api.baseUrl,
+        'protected': Uri.parse(api.publicUrl).host == protectedHost,
         'apiKey': api.apiKey,
       });
       _started = true;

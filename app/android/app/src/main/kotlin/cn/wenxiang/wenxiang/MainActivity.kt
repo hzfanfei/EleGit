@@ -10,6 +10,31 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var pendingSave: Pair<java.io.File, MethodChannel.Result>? = null
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != 49103) {
+            super.onActivityResult(requestCode, resultCode, data)
+            return
+        }
+        val (file, result) = pendingSave ?: return
+        pendingSave = null
+        val target = data?.data
+        if (resultCode != RESULT_OK || target == null) {
+            result.success(true) // user cancelled
+            return
+        }
+        Thread {
+            val saved = runCatching {
+                require(target.scheme == "content")
+                requireNotNull(contentResolver.openOutputStream(target)).use { out ->
+                    file.inputStream().use { it.copyTo(out) }
+                }
+            }.isSuccess
+            runOnUiThread { result.success(saved) }
+        }.start()
+    }
+
     private var callPcm: CallPcmOutput? = null
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
@@ -40,6 +65,26 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cn.wenxiang.wenxiang/save_file")
+            .setMethodCallHandler { call, result ->
+                val source = java.io.File(call.argument<String>("file").orEmpty()).canonicalFile
+                if (pendingSave != null || source.parentFile?.parentFile != cacheDir.canonicalFile ||
+                    source.name != "data" || !source.isFile) {
+                    result.success(false)
+                } else {
+                    pendingSave = source to result
+                    try {
+                        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = call.argument<String>("mime")
+                            putExtra(Intent.EXTRA_TITLE, call.argument<String>("name"))
+                        }, 49103)
+                    } catch (_: Exception) {
+                        pendingSave = null
+                        result.success(false)
+                    }
+                }
+            }
         callPcm = CallPcmOutput(flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -92,6 +137,7 @@ class MainActivity : FlutterActivity() {
                 "start" -> {
                     val intent = Intent(this, SyncService::class.java)
                         .putExtra("baseUrl", call.argument<String>("baseUrl"))
+                        .putExtra("protected", call.argument<Boolean>("protected") == true)
                         .putExtra("apiKey", call.argument<String>("apiKey"))
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         startForegroundService(intent)

@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
+import '../utils/device_link.dart';
 
 import '../api/link_route.dart';
 import '../api/wenxiang_api.dart';
@@ -67,7 +67,7 @@ class _StaticFilesPageState extends State<StaticFilesPage> {
     if (raw.isEmpty) return;
     final uri = Uri.tryParse(raw);
     if (uri == null) return;
-    final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    final opened = await openDeviceLink(uri);
     if (!opened && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('无法打开下载链接')),

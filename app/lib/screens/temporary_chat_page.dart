@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
+import '../utils/device_link.dart';
 import '../api/wenxiang_api.dart';
 import '../api/temporary_project_api.dart';
 import '../chat/running_sessions.dart';
@@ -141,7 +141,7 @@ class _TemporaryFilesSheetState extends State<_TemporaryFilesSheet> {
       leading: const Icon(Icons.download_outlined),
       title: Text(path),
       subtitle: onlineUrl == null ? const Text('临时下载，退出前有效') : null,
-      onTap: () => launchUrl(uri, mode: LaunchMode.externalApplication),
+      onTap: () => openDeviceLink(uri),
     );
   }
 }

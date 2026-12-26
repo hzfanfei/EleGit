@@ -8,6 +8,8 @@ import '../chat/chat_image.dart';
 import '../copy/ask_engine.dart';
 import '../copy/errors.dart';
 import '../models.dart';
+import '../device_transport.dart';
+import '../transport_identity.dart';
 import '../models/diagnostics.dart';
 import '../utils/async_gate.dart';
 import '../voice/background_work.dart';
@@ -139,6 +141,9 @@ class WenxiangApi {
     for (final raw in lanUrls) {
       final url = normalizeBaseUrl(raw);
       if (url.isEmpty || !isLanBaseUrl(url) || url == baseUrl) continue;
+      if (Uri.parse(_tunnelUrl).host == protectedHost) {
+        DeviceTransport.protectLan(Uri.parse(url));
+      }
       if (seen.add(url)) candidates.add(url);
     }
     if (candidates.isNotEmpty) {

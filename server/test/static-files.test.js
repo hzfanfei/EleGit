@@ -12,6 +12,8 @@ import {
   staticContentDisposition,
   staticDir,
   staticDownloadAuthorized,
+  releaseGrant,
+  validReleaseGrant,
   staticDownloadUrl,
   staticFilesPrompt,
 } from "../src/static-files.js";
@@ -130,4 +132,17 @@ describe("static files", () => {
       else process.env.WENXIANG_STATIC_DIR = previous;
     }
   });
+});
+
+it("limits bootstrap grants to one unexpired installation package", () => {
+  const now = 1800000000000;
+  const name = "问象-v0.1.0-234.apk";
+  const expires = "1800000060";
+  const query = { expires, grant: releaseGrant(name, expires, "fixture") };
+  const valid = (file, when = now) => validReleaseGrant(encodeURIComponent(file), query, "fixture", when);
+  assert.ok(valid(name));
+  assert.ok(!valid(name, now + 60000));
+  assert.ok(!valid("../" + name));
+  assert.ok(!valid(name.replace("234", "235")));
+  assert.ok(!valid("notes.txt"));
 });

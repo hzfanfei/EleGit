@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:url_launcher/url_launcher.dart';
+import '../utils/device_link.dart';
 
 import '../api/wenxiang_api.dart';
 import '../chat/chat_image.dart';
@@ -2166,7 +2166,7 @@ class _AnswerMarkdown extends StatelessWidget {
       final open = openLink;
       opened = open != null
           ? await open(uri)
-          : await launchUrl(uri, mode: LaunchMode.externalApplication);
+          : await openDeviceLink(uri);
     } catch (_) {
       opened = false;
     }
