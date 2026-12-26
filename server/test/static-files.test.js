@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import express from "express";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
@@ -45,7 +46,7 @@ describe("static files", () => {
     assert.equal(ok.abs, path.resolve(root, "demo", "app release.apk"));
   });
 
-  it("binds a signature to one file for seven days without disclosing the key", () => {
+  it("binds a signature to one file for ten minutes without disclosing the key", () => {
     const now = 1800000000000;
     const relative = "demo/问象 (100%).pdf";
     const key = "library-secret";
@@ -54,8 +55,12 @@ describe("static files", () => {
     assert.equal(decodeURIComponent(url.pathname), "/files/" + relative);
     assert.ok(!url.href.includes(key));
     const q = Object.fromEntries(url.searchParams);
-    const end = now + 7 * 86400000;
+    const end = now + 600000;
     assert.equal(Number(q.expires) * 1000, end);
+    // A retired seven-day signature must stay invalid even during its last ten minutes.
+    const oldGrant = createHmac("sha256", key)
+      .update(JSON.stringify(["static-file-v1", relative, q.expires, q.rev])).digest("hex");
+    assert.ok(!validFileGrant(relative, { ...q, grant: oldGrant }, key, end - 1));
     assert.ok(validFileGrant(relative, q, key, end - 1));
     assert.ok(!validFileGrant(relative, q, key, end));
     assert.ok(!validFileGrant(relative, q, key, now - 1000));

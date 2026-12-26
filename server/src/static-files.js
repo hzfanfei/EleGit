@@ -88,7 +88,7 @@ export function staticContentDisposition(name, filePath) {
   return `${kind}; filename="${ascii}"; filename*=UTF-8''${star}`;
 }
 
-const WEEK = 7 * 86400;
+const FILE_LINK_TTL_SECONDS = 10 * 60;
 
 function revision(info) {
   const metadata = [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs];
@@ -97,7 +97,7 @@ function revision(info) {
 
 function fileGrant(relative, expires, rev, key) {
   return createHmac("sha256", key)
-    .update(JSON.stringify(["static-file-v1", relative, expires, rev])).digest("hex");
+    .update(JSON.stringify(["static-file-v2", relative, expires, rev])).digest("hex");
 }
 
 export function staticDownloadUrl(publicUrl, rel, key, info, now = Date.now()) {
@@ -105,7 +105,7 @@ export function staticDownloadUrl(publicUrl, rel, key, info, now = Date.now()) {
   const encoded = rel.split("/").map(segment =>
     encodeURIComponent(segment).replace(/\(/g, "%28").replace(/\)/g, "%29")).join("/");
   if (normalizeStaticRelative(encoded) !== rel) throw invalidPath(rel);
-  const expires = String(Math.floor(now / 1000) + WEEK);
+  const expires = String(Math.floor(now / 1000) + FILE_LINK_TTL_SECONDS);
   const rev = revision(info);
   const grant = fileGrant(rel, expires, rev, key);
   return `${publicUrl.replace(/\/+$/, "")}/files/${encoded}?expires=${expires}&rev=${rev}&grant=${grant}`;
@@ -118,7 +118,7 @@ export function validFileGrant(relative, query, key, now = Date.now()) {
       typeof rev !== "string" || !/^[a-f0-9]{32}$/.test(rev) ||
       typeof grant !== "string" || !/^[a-f0-9]{64}$/.test(grant)) return false;
   const remaining = Number(expires) * 1000 - now;
-  return remaining > 0 && remaining <= WEEK * 1000 &&
+  return remaining > 0 && remaining <= FILE_LINK_TTL_SECONDS * 1000 &&
     timingSafeEqual(Buffer.from(grant, "hex"), Buffer.from(fileGrant(relative, expires, rev, key), "hex"));
 }
 
