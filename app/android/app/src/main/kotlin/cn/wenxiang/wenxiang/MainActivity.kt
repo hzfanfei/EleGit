@@ -71,7 +71,7 @@ class MainActivity : FlutterActivity() {
                 val source = java.io.File(call.argument<String>("file").orEmpty()).canonicalFile
                 val downloadRoot = java.io.File(cacheDir, "device-downloads").canonicalFile
                 val valid = source.parentFile?.parentFile == downloadRoot &&
-                    source.name == "data" && source.isFile
+                    source.name.matches(Regex("data(?:[.][a-z0-9]{1,16})?")) && source.isFile
                 if (!valid) {
                     result.success(false)
                 } else when (call.method) {

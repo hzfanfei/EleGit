@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../device_transport.dart';
+import 'download_stream.dart';
 
 class DeviceDownloadProgress {
   const DeviceDownloadProgress(this.received, this.total);
@@ -86,36 +87,30 @@ Future<DeviceDownloadedFile?> downloadDeviceFile(
   Directory? directory;
   var completed = false;
   try {
-    final request =
-        await client.getUrl(uri).timeout(const Duration(seconds: 45));
-    request.followRedirects = false;
-    final response = await request.close().timeout(const Duration(seconds: 45));
-    if (response.statusCode != 200) {
-      throw HttpException('服务器返回 ${response.statusCode}', uri: uri);
-    }
     final cache = cacheDirectory ?? await getTemporaryDirectory();
     await _removeOldDownloads(cache);
     final root = Directory('${cache.path}/$_downloadFolder');
     await root.create(recursive: true);
     directory = await root.createTemp('download-');
-    final file = File('${directory.path}/data');
-
-    final total = response.contentLength;
-    var received = 0;
-    onProgress(DeviceDownloadProgress(0, total));
-    await response.timeout(const Duration(seconds: 45)).map((chunk) {
-      if (cancellation.cancelled) throw const HttpException('已取消');
-      received += chunk.length;
-      onProgress(DeviceDownloadProgress(received, total));
-      return chunk;
-    }).pipe(file.openWrite());
+    final name =
+        uri.pathSegments.last.replaceAll(RegExp(r'[/\\\x00-\x1f]'), '_');
+    // Android FileProvider infers MIME from the actual file extension.
+    final suffix =
+        RegExp(r'\.[a-zA-Z0-9]{1,16}$').firstMatch(name)?.group(0) ?? '';
+    final file = File('${directory.path}/data${suffix.toLowerCase()}');
+    final mime = await writeDownload(
+        client,
+        uri,
+        file,
+        () => cancellation.cancelled,
+        (received, total) =>
+            onProgress(DeviceDownloadProgress(received, total)));
     if (cancellation.cancelled) return null;
     completed = true;
     return DeviceDownloadedFile(
       file: file,
-      name: uri.pathSegments.last.replaceAll(RegExp(r'[/\\\x00-\x1f]'), '_'),
-      mime:
-          response.headers.contentType?.mimeType ?? 'application/octet-stream',
+      name: name,
+      mime: mime,
     );
   } catch (_) {
     if (cancellation.cancelled) return null;
@@ -215,7 +210,9 @@ Future<bool> showDeviceFileDownload(
       state.value = _DownloadState(DeviceDownloadStatus.failed, fileName,
           message: error is HttpException && error.message.startsWith('服务器返回')
               ? error.message
-              : '无法下载文件，请稍后重试。');
+              : error is FileSystemException
+                  ? '写入文件失败，请检查手机剩余空间。'
+                  : '下载未完成，请检查网络后重试。');
       return null;
     }
   }();
@@ -352,8 +349,9 @@ class _DeviceDownloadDialog extends StatelessWidget {
   String _progressText(DeviceDownloadProgress value) {
     final received = _formatBytes(value.received);
     if (value.total <= 0) return '已下载 $received';
-    final percent = (value.received / value.total * 100).clamp(0, 100);
-    return '已下载 $received / ${_formatBytes(value.total)}（${percent.toStringAsFixed(0)}%）';
+    if (value.received == value.total) return '正在检查文件大小…';
+    final percent = value.received * 100 ~/ value.total;
+    return '已下载 $received / ${_formatBytes(value.total)}（$percent%）';
   }
 
   String _formatBytes(int bytes) {

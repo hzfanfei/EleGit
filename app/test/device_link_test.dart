@@ -31,6 +31,7 @@ void main() {
     });
     final file = File('${directory.path}/data')..writeAsBytesSync([1, 2, 3]);
     final release = Completer<void>();
+    final nearlyDone = Completer<void>();
     final opened = <String>[];
     final saved = <String>[];
     late Future<bool> result;
@@ -47,6 +48,8 @@ void main() {
                   downloader: (uri, onProgress, cancellation) async {
                     onProgress(
                         const DeviceDownloadProgress(50 * 1024, 100 * 1024));
+                    await nearlyDone.future;
+                    onProgress(const DeviceDownloadProgress(102399, 102400));
                     await release.future;
                     return DeviceDownloadedFile(
                       file: file,
@@ -77,6 +80,10 @@ void main() {
     expect(find.byKey(const Key('device-download-progress')), findsOneWidget);
     expect(find.text('已下载 50.0 KB / 100.0 KB（50%）'), findsOneWidget);
 
+    nearlyDone.complete();
+    await tester.pump();
+    expect(find.textContaining('（99%）'), findsOneWidget);
+    expect(find.text('打开'), findsNothing);
     release.complete();
     await tester.pump();
     expect(find.text('下载完成'), findsOneWidget);
