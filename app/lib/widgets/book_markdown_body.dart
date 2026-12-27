@@ -116,7 +116,7 @@ class _BookMarkdownBodyState extends State<BookMarkdownBody> {
           final external = bookMarkdownExternalUri(target);
           if (external != null) {
             () async {
-              final opened = await openDeviceLink(external);
+              final opened = await openDeviceLink(external, context: context);
               if (!opened && messenger != null && messenger.mounted) {
                 messenger.showSnackBar(
                   SnackBar(

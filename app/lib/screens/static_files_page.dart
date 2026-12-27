@@ -67,7 +67,7 @@ class _StaticFilesPageState extends State<StaticFilesPage> {
     if (raw.isEmpty) return;
     final uri = Uri.tryParse(raw);
     if (uri == null) return;
-    final opened = await openDeviceLink(uri);
+    final opened = await openDeviceLink(uri, context: context);
     if (!opened && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('无法打开下载链接')),

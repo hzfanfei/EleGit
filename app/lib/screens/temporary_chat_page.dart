@@ -141,7 +141,7 @@ class _TemporaryFilesSheetState extends State<_TemporaryFilesSheet> {
       leading: const Icon(Icons.download_outlined),
       title: Text(path),
       subtitle: onlineUrl == null ? const Text('临时下载，退出前有效') : null,
-      onTap: () => openDeviceLink(uri),
+      onTap: () => openDeviceLink(uri, context: context),
     );
   }
 }

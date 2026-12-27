@@ -2166,7 +2166,7 @@ class _AnswerMarkdown extends StatelessWidget {
       final open = openLink;
       opened = open != null
           ? await open(uri)
-          : await openDeviceLink(uri);
+          : await openDeviceLink(uri, context: context);
     } catch (_) {
       opened = false;
     }

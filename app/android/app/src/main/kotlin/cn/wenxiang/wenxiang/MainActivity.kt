@@ -4,6 +4,7 @@ import android.content.Intent
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import androidx.core.content.FileProvider
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -68,21 +69,43 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cn.wenxiang.wenxiang/save_file")
             .setMethodCallHandler { call, result ->
                 val source = java.io.File(call.argument<String>("file").orEmpty()).canonicalFile
-                if (pendingSave != null || source.parentFile?.parentFile != cacheDir.canonicalFile ||
-                    source.name != "data" || !source.isFile) {
+                val downloadRoot = java.io.File(cacheDir, "device-downloads").canonicalFile
+                val valid = source.parentFile?.parentFile == downloadRoot &&
+                    source.name == "data" && source.isFile
+                if (!valid) {
                     result.success(false)
-                } else {
-                    pendingSave = source to result
-                    try {
-                        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = call.argument<String>("mime")
-                            putExtra(Intent.EXTRA_TITLE, call.argument<String>("name"))
-                        }, 49103)
+                } else when (call.method) {
+                    "save" -> if (pendingSave != null) {
+                        result.success(false)
+                    } else {
+                        pendingSave = source to result
+                        try {
+                            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = call.argument<String>("mime")
+                                putExtra(Intent.EXTRA_TITLE, call.argument<String>("name"))
+                            }, 49103)
+                        } catch (_: Exception) {
+                            pendingSave = null
+                            result.success(false)
+                        }
+                    }
+                    "open" -> try {
+                        val content = FileProvider.getUriForFile(
+                            this,
+                            "$packageName.files",
+                            source,
+                            call.argument<String>("name") ?: source.name,
+                        )
+                        startActivity(Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(content, call.argument<String>("mime"))
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        })
+                        result.success(true)
                     } catch (_: Exception) {
-                        pendingSave = null
                         result.success(false)
                     }
+                    else -> result.notImplemented()
                 }
             }
         callPcm = CallPcmOutput(flutterEngine.dartExecutor.binaryMessenger)
